@@ -14,7 +14,7 @@ function initials(me: SignedIn) {
 function Header({ me, onSignOut }: { me?: SignedIn; onSignOut?: () => void }) {
   return (
     <header className="flex h-14 items-center gap-3 border-b border-virgilio-border bg-virgilio-cream px-4">
-      <img src="/brand/gio-helper-black.svg" alt="Gio Helper" className="h-[22px] w-auto" draggable={false} />
+      <img src="/brand/gio-helper-wordmark-black.svg" alt="Gio Helper" className="h-6 w-auto" draggable={false} />
       <span className="flex-1" />
       {me && (
         <div className="flex items-center gap-2">
