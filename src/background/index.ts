@@ -1,6 +1,12 @@
-// Gio's service worker: holds the session, answers the side panel, calls Gio.
-import { GATEWAY_URL, SUPABASE_ANON_KEY } from '@/lib/config'
-import { AUTH_CHANGED, type AuthState, type SignedIn, type WorkerRequest, type WorkerResponse } from '@/lib/messages'
+// Gio Helper's service worker: holds the session, answers the side panel,
+// calls Gio, reads LinkedIn pages through the content script and catches
+// LinkedIn's Save-to-PDF downloads.
+import { API_URL, ATS_URL, SUPABASE_ANON_KEY } from '@/lib/config'
+import {
+  AUTH_CHANGED, RESUME_CAUGHT,
+  type AuthState, type PendingResume, type SignedIn, type WorkerRequest, type WorkerResponse,
+} from '@/lib/messages'
+import type { PageRead } from '@/lib/pageText'
 import { currentSession, signIn, signOut, SignInCancelled, supabase } from './session'
 
 // The toolbar icon opens the side panel (no popup).
@@ -11,39 +17,32 @@ chrome.runtime.onInstalled.addListener(() => {
 // setting it again is harmless and covers a profile where onInstalled never ran.
 void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
 
-/** What the gateway says about the signed-in person (chrome-api-gateway?action=me). */
+/** What chrome-extension-api says about the signed-in person (action me). */
 interface MeResponse {
   user_id: string
-  email: string
+  email: string | null
+  full_name: string | null
   tenant_id: string | null
   tenant_name: string | null
 }
 
-interface GatewayCall {
-  action: string
-  method?: 'GET' | 'POST'
-  params?: Record<string, string>
-  body?: unknown
-}
-
 class GatewayError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly code?: string) {
     super(message)
   }
 }
 
-async function callGateway<T>(call: GatewayCall): Promise<T> {
+async function callApi<T>(action: string, body: Record<string, unknown> = {}): Promise<T> {
   const session = await currentSession()
-  if (!session) throw new GatewayError('Not signed in.', 401)
-  const params = new URLSearchParams({ action: call.action, ...(call.params ?? {}) })
-  const res = await fetch(`${GATEWAY_URL}?${params.toString()}`, {
-    method: call.method ?? (call.body ? 'POST' : 'GET'),
+  if (!session) throw new GatewayError('Not signed in.', 401, 'SIGN_IN')
+  const res = await fetch(API_URL, {
+    method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       apikey: SUPABASE_ANON_KEY,
       Authorization: `Bearer ${session.access_token}`,
     },
-    body: call.body ? JSON.stringify(call.body) : undefined,
+    body: JSON.stringify({ action, ...body }),
   })
   const text = await res.text()
   let data: unknown = null
@@ -53,11 +52,9 @@ async function callGateway<T>(call: GatewayCall): Promise<T> {
     data = text
   }
   if (!res.ok) {
-    const message =
-      (data && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string'
-        ? (data as { error: string }).error
-        : null) || `Gio answered ${res.status}.`
-    throw new GatewayError(message, res.status)
+    const obj = data && typeof data === 'object' ? (data as { error?: unknown; error_code?: unknown }) : {}
+    const message = typeof obj.error === 'string' ? obj.error : `Gio answered ${res.status}.`
+    throw new GatewayError(message, res.status, typeof obj.error_code === 'string' ? obj.error_code : undefined)
   }
   return data as T
 }
@@ -67,10 +64,11 @@ async function authState(): Promise<AuthState> {
   if (!session) return { status: 'signed_out' }
   const email = session.user.email ?? ''
   try {
-    const me = await callGateway<MeResponse>({ action: 'me' })
+    const me = await callApi<MeResponse>('me')
     const signedIn: SignedIn = {
       email: me.email || email,
       userId: me.user_id,
+      fullName: me.full_name ?? null,
       tenantId: me.tenant_id ?? null,
       tenantName: me.tenant_name ?? null,
     }
@@ -88,10 +86,113 @@ async function authState(): Promise<AuthState> {
   }
 }
 
-function broadcast(state: AuthState) {
+function broadcast(message: Record<string, unknown>) {
   // No listener open is fine; sendMessage rejects then, and we ignore it.
-  chrome.runtime.sendMessage({ type: AUTH_CHANGED, state }).catch(() => undefined)
+  chrome.runtime.sendMessage(message).catch(() => undefined)
 }
+
+// ---------- the page ----------
+
+type ContentReply<T> = { ok: true } & T | { ok: false; error: string }
+
+function askTab<T>(tabId: number, message: Record<string, unknown>): Promise<ContentReply<T> | null> {
+  return new Promise((resolve) => {
+    chrome.tabs.sendMessage(tabId, message, (reply?: ContentReply<T>) => {
+      if (chrome.runtime.lastError || !reply) resolve(null)
+      else resolve(reply)
+    })
+  })
+}
+
+/** The content script answers, injecting it into a tab that was open before the install. */
+async function ensureContentScript(tabId: number): Promise<void> {
+  const pong = await askTab<Record<string, never>>(tabId, { type: 'gio.ping' })
+  if (pong?.ok) return
+  await chrome.scripting.executeScript({ target: { tabId }, files: ['content/linkedin.js'] })
+  const again = await askTab<Record<string, never>>(tabId, { type: 'gio.ping' })
+  if (!again?.ok) throw new Error('Gio could not reach this page. Reload the LinkedIn tab and try again.')
+}
+
+async function readPage(tabId: number): Promise<PageRead> {
+  await ensureContentScript(tabId)
+  const reply = await askTab<{ page: PageRead }>(tabId, { type: 'gio.readPage' })
+  if (!reply) throw new Error('Gio could not reach this page. Reload the LinkedIn tab and try again.')
+  if (!reply.ok) throw new Error(reply.error)
+  return reply.page
+}
+
+// ---------- resumes ----------
+
+const PENDING_KEY = 'gio.resume.pending'
+
+function isLinkedinUrl(url: string | undefined | null): boolean {
+  if (!url) return false
+  try {
+    const host = new URL(url).hostname.replace(/^www\./, '')
+    return host === 'linkedin.com' || host.endsWith('.linkedin.com')
+  } catch {
+    return false
+  }
+}
+
+async function pendingResume(): Promise<PendingResume | null> {
+  const got = await chrome.storage.session.get(PENDING_KEY)
+  const p = got[PENDING_KEY] as PendingResume | undefined
+  if (!p) return null
+  // A catch older than 20 minutes is stale: the person has moved on.
+  if (Date.now() - p.at > 20 * 60_000) {
+    await chrome.storage.session.remove(PENDING_KEY)
+    return null
+  }
+  return p
+}
+
+chrome.downloads.onChanged.addListener((delta) => {
+  if (delta.state?.current !== 'complete') return
+  void (async () => {
+    const [item] = await chrome.downloads.search({ id: delta.id })
+    if (!item) return
+    const name = item.filename.split(/[\\/]/).pop() || 'resume.pdf'
+    const isPdf = /\.pdf$/i.test(name) || item.mime === 'application/pdf'
+    if (!isPdf) return
+    let fromLinkedin = isLinkedinUrl(item.url) || isLinkedinUrl(item.referrer)
+    let tabId: number | null = null
+    let profileUrl: string | null = null
+    // The tab that had the profile open: the active LinkedIn tab, since downloads
+    // don't say which tab started them.
+    const tabs = await chrome.tabs.query({ active: true })
+    const tab = tabs.find((t) => isLinkedinUrl(t.url))
+    if (tab?.id != null) {
+      tabId = tab.id
+      profileUrl = tab.url ?? null
+      if (/\/in\//.test(tab.url ?? '')) fromLinkedin = true
+    }
+    if (!fromLinkedin) return
+    const pending: PendingResume = { downloadId: item.id, filename: name, url: item.url, tabId, profileUrl, at: Date.now() }
+    await chrome.storage.session.set({ [PENDING_KEY]: pending })
+    broadcast({ type: RESUME_CAUGHT, resume: pending })
+  })()
+})
+
+/** The caught PDF as base64, fetched by the LinkedIn tab (its own signed link). */
+async function takeResume(): Promise<{ filename: string; base64: string; size: number }> {
+  const pending = await pendingResume()
+  if (!pending) throw new Error('No resume is waiting.')
+  if (pending.tabId == null || !/^https?:/.test(pending.url)) {
+    throw new Error('Gio could not read the downloaded file. Drop it in the panel instead.')
+  }
+  try {
+    await ensureContentScript(pending.tabId)
+  } catch {
+    throw new Error('Gio could not read the downloaded file. Drop it in the panel instead.')
+  }
+  const reply = await askTab<{ file: { base64: string; size: number; type: string } }>(pending.tabId, { type: 'gio.fetchFile', url: pending.url })
+  if (!reply || !reply.ok) throw new Error('Gio could not read the downloaded file. Drop it in the panel instead.')
+  await chrome.storage.session.remove(PENDING_KEY)
+  return { filename: pending.filename, base64: reply.file.base64, size: reply.file.size }
+}
+
+// ---------- requests ----------
 
 async function handle(request: WorkerRequest): Promise<WorkerResponse> {
   switch (request.type) {
@@ -105,26 +206,40 @@ async function handle(request: WorkerRequest): Promise<WorkerResponse> {
         throw err
       }
       const state = await authState()
-      broadcast(state)
+      broadcast({ type: AUTH_CHANGED, state })
       return { ok: true, data: state }
     }
     case 'auth.signOut': {
       await signOut()
       const state: AuthState = { status: 'signed_out' }
-      broadcast(state)
+      broadcast({ type: AUTH_CHANGED, state })
       return { ok: true, data: state }
     }
     case 'api': {
       try {
-        const data = await callGateway({ action: request.action, method: request.method, params: request.params, body: request.body })
-        return { ok: true, data }
+        return { ok: true, data: await callApi(request.action, request.body) }
       } catch (err) {
         if (err instanceof GatewayError) {
-          const code = err.status === 401 ? 'unauthorized' : err.status === 403 ? 'refused' : undefined
+          const code = err.code ?? (err.status === 401 ? 'unauthorized' : err.status === 403 ? 'refused' : undefined)
           return { ok: false, error: err.message, code }
         }
         throw err
       }
+    }
+    case 'page.read':
+      return { ok: true, data: await readPage(request.tabId) }
+    case 'resume.pending':
+      return { ok: true, data: await pendingResume() }
+    case 'resume.take':
+      return { ok: true, data: await takeResume() }
+    case 'resume.clear':
+      await chrome.storage.session.remove(PENDING_KEY)
+      return { ok: true, data: null }
+    case 'open': {
+      const url = request.url.startsWith('/') ? `${ATS_URL}${request.url}` : request.url
+      if (!url.startsWith(ATS_URL) && !url.startsWith('https://www.linkedin.com/')) return { ok: false, error: 'Not a Gio address.' }
+      await chrome.tabs.create({ url })
+      return { ok: true, data: null }
     }
     default:
       return { ok: false, error: 'Unknown request.' }
@@ -133,7 +248,8 @@ async function handle(request: WorkerRequest): Promise<WorkerResponse> {
 
 chrome.runtime.onMessage.addListener((message: WorkerRequest | { type: string }, _sender, sendResponse) => {
   if (!message || typeof message !== 'object' || !('type' in message)) return false
-  if (message.type === AUTH_CHANGED) return false // our own broadcast, echoed back
+  if (message.type === AUTH_CHANGED || message.type === RESUME_CAUGHT) return false // our own broadcasts, echoed back
+  if (typeof message.type === 'string' && message.type.startsWith('gio.')) return false // content-script traffic
   handle(message as WorkerRequest)
     .then(sendResponse)
     .catch((err: unknown) => {

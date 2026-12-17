@@ -1,12 +1,12 @@
 {
-  "name": "gogio-chrome-extension",
+  "name": "gio-helper",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "Gio for Chrome: the Gio ATS side panel.",
   "scripts": {
     "dev": "vite build --watch",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && vite build -c vite.content.config.ts",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "lint": "eslint .",
     "zip": "node scripts/zip.mjs"

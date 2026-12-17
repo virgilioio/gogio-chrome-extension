@@ -1,14 +1,32 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["ES2022"],
+    "lib": [
+      "DOM",
+      "DOM.Iterable",
+      "ES2022"
+    ],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
-    "types": ["node", "chrome"],
-    "allowImportingTsExtensions": true
+    "types": [
+      "node",
+      "chrome"
+    ],
+    "allowImportingTsExtensions": true,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": [
+        "./src/*"
+      ]
+    },
+    "jsx": "react-jsx"
   },
-  "include": ["vite.config.ts", "scripts", "test"]
+  "include": [
+    "vite.config.ts",
+    "scripts",
+    "test"
+  ]
 }

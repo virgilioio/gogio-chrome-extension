@@ -1,4 +1,4 @@
-// Packs dist/ into gio-for-chrome-<version>.zip for the Chrome Web Store.
+// Packs dist/ into gio-helper-<version>.zip for the Chrome Web Store.
 import { execFileSync } from 'node:child_process'
 import { readFileSync, existsSync } from 'node:fs'
 
@@ -7,6 +7,6 @@ if (!existsSync('dist/manifest.json')) {
   process.exit(1)
 }
 const { version } = JSON.parse(readFileSync('dist/manifest.json', 'utf8'))
-const out = `gio-for-chrome-${version}.zip`
+const out = `gio-helper-${version}.zip`
 execFileSync('zip', ['-r', '-q', `../${out}`, '.'], { cwd: 'dist', stdio: 'inherit' })
 console.log(`Wrote ${out}`)

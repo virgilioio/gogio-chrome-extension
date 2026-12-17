@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 
 export interface ActivePage {
+  tabId: number | null
   url: string | null
   title: string | null
 }
@@ -25,13 +26,13 @@ export function pageKind(url: string | null): PageKind {
 
 /** The tab the panel sits beside, kept current as it navigates or the person switches tabs. */
 export function useActivePage(): ActivePage {
-  const [page, setPage] = useState<ActivePage>({ url: null, title: null })
+  const [page, setPage] = useState<ActivePage>({ tabId: null, url: null, title: null })
 
   useEffect(() => {
     let alive = true
     const read = async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-      if (alive) setPage({ url: tab?.url ?? null, title: tab?.title ?? null })
+      if (alive) setPage({ tabId: tab?.id ?? null, url: tab?.url ?? null, title: tab?.title ?? null })
     }
     void read()
     const onActivated = () => void read()
