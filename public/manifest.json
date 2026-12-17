@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAohSyaeCnlwOAc9tlnRexYld7Uhnc9jykFShIPQVL432oF3zsHNMytvy82OirGONCHgi1HUFY9Vcei8j7/oor3Ii36nZTKazEiyFPAhl+bAyOg2HkAAd3QHi+dxV5WHwFMx4DzRlDUHPgv43VWxYdZf0OLzS6u+wMbZax7Lmj6EhgjqYzlpsYam4WJs24oJslvLt5gShJYDZUECCc1e8aybQzznSmqwLG+LZcKF2DCnko/mC+dhRxhTywd3OcW5d8D93rjjcSajy/9yFzPLd1m/B1ZMeGx7FlJ6xhuKPrE2z5/39WkQQ37hUb/seKhELLZQEYzm4mMUBpkN78Pu0XFQIDAQAB",
+  "name": "Gio for Chrome",
+  "short_name": "Gio",
+  "description": "Gio ATS beside any page: add people from LinkedIn, find contact details, ask Gio.",
+  "version": "1.0.0",
+  "minimum_chrome_version": "114",
+  "action": {
+    "default_title": "Open Gio",
+    "default_icon": { "16": "icons/icon-128.png", "48": "icons/icon-128.png", "128": "icons/icon-128.png" }
+  },
+  "icons": { "16": "icons/icon-128.png", "48": "icons/icon-128.png", "128": "icons/icon-128.png" },
+  "side_panel": { "default_path": "sidepanel.html" },
+  "background": { "service_worker": "background.js", "type": "module" },
+  "permissions": ["sidePanel", "storage", "identity", "tabs"],
+  "host_permissions": ["https://etrxjxstjfcozdjumfsj.supabase.co/*"]
+}
