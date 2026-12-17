@@ -6,8 +6,15 @@ export interface SignedIn {
   email: string
   userId: string
   fullName: string | null
+  avatarUrl: string | null
+  /** Your role in the workspace, in Gio's words: Owner, Admin, Member... */
+  role: string | null
   tenantId: string | null
   tenantName: string | null
+  /** Your booking link, when you have one. */
+  bookingUrl: string | null
+  /** Credits left this cycle, or null when the workspace has none set up. */
+  creditsLeft: number | null
 }
 
 export type AuthState =

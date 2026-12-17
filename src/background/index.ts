@@ -22,8 +22,12 @@ interface MeResponse {
   user_id: string
   email: string | null
   full_name: string | null
+  avatar_url?: string | null
+  role?: string | null
   tenant_id: string | null
   tenant_name: string | null
+  booking_url?: string | null
+  credits_left?: number | null
 }
 
 class GatewayError extends Error {
@@ -69,8 +73,12 @@ async function authState(): Promise<AuthState> {
       email: me.email || email,
       userId: me.user_id,
       fullName: me.full_name ?? null,
+      avatarUrl: me.avatar_url ?? null,
+      role: me.role ?? null,
       tenantId: me.tenant_id ?? null,
       tenantName: me.tenant_name ?? null,
+      bookingUrl: me.booking_url ?? null,
+      creditsLeft: typeof me.credits_left === 'number' ? me.credits_left : null,
     }
     return { status: 'signed_in', me: signedIn }
   } catch (err) {

@@ -3,35 +3,16 @@ import { Card } from '@/ui/Card'
 import { Eyebrow } from '@/ui/Field'
 import { useAuth } from './useAuth'
 import { pageKind, useActivePage } from './useActivePage'
+import { AccountMenu } from './AccountMenu'
 import { ProfileView } from './profile/ProfileView'
 import type { SignedIn } from '@/lib/messages'
-
-function initials(me: SignedIn) {
-  const source = me.fullName?.trim() || me.email.split('@')[0] || '?'
-  return source.slice(0, 1).toUpperCase()
-}
 
 function Header({ me, onSignOut }: { me?: SignedIn; onSignOut?: () => void }) {
   return (
     <header className="flex h-14 items-center gap-3 border-b border-virgilio-border bg-virgilio-cream px-4">
       <img src="/brand/gio-helper-wordmark-black.svg" alt="Gio Helper" className="h-6 w-auto" draggable={false} />
       <span className="flex-1" />
-      {me && (
-        <div className="flex items-center gap-2">
-          <span className="min-w-0 max-w-[120px] truncate text-[12px] text-virgilio-muted" title={me.email}>
-            {me.tenantName ?? me.email}
-          </span>
-          <span
-            className="flex h-7 w-7 items-center justify-center rounded-full bg-noir font-poppins text-[12px] font-semibold text-white"
-            aria-hidden="true"
-          >
-            {initials(me)}
-          </span>
-          <Button variant="ghost" className="h-7 px-2 text-[12px]" onClick={onSignOut}>
-            Sign out
-          </Button>
-        </div>
-      )}
+      {me && onSignOut && <AccountMenu me={me} onSignOut={onSignOut} />}
     </header>
   )
 }

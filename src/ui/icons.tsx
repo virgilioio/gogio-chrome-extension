@@ -1,0 +1,28 @@
+import type { SVGProps } from 'react'
+
+// Lucide's paths (ISC), drawn by hand so the panel carries no icon library.
+// Every icon is 24x24 at a 2px stroke, sized by className as the ATS sizes
+// its Lucide icons.
+
+type Props = SVGProps<SVGSVGElement>
+
+function make(paths: string[], name: string) {
+  const Icon = (props: Props) => (
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      {paths.map((d, i) => <path key={i} d={d} />)}
+    </svg>
+  )
+  Icon.displayName = name
+  return Icon
+}
+
+export const MoreHorizontal = make(['M13 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0', 'M20 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0', 'M6 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0'], 'MoreHorizontal')
+export const Check = make(['M20 6 9 17l-5-5'], 'Check')
+export const Copy = make(['M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2', 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2'], 'Copy')
+export const ExternalLink = make(['M15 3h6v6', 'M10 14 21 3', 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'], 'ExternalLink')
+export const LinkIcon = make(['M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71', 'M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71'], 'Link')
+export const LogOut = make(['M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4', 'M16 17l5-5-5-5', 'M21 12H9'], 'LogOut')
+export const UserIcon = make(['M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2', 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8'], 'User')
+export const CalendarClock = make(['M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5', 'M16 2v4', 'M8 2v4', 'M3 10h5', 'M17.5 17.5 16 16.25V14', 'M22 16a6 6 0 1 1-12 0 6 6 0 0 1 12 0'], 'CalendarClock')
+export const LifeBuoy = make(['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20', 'm4.93 4.93 4.24 4.24', 'm14.83 9.17 4.24-4.24', 'm14.83 14.83 4.24 4.24', 'm9.17 14.83-4.24 4.24', 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8'], 'LifeBuoy')
+export const Zap = make(['M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z'], 'Zap')

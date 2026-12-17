@@ -11,6 +11,9 @@
   --dur-hover: 150ms;
   --dur-dialog-in: 220ms;
   --dur-dialog-out: 150ms;
+  --dur-menu-in: 180ms;
+  --dur-menu-out: 120ms;
+  --shadow-menu: 0 0 0 1px rgba(13, 13, 9, 0.07), 0 3px 6px rgba(13, 13, 9, 0.06), 0 9px 24px rgba(13, 13, 9, 0.14);
   --input-ring: 0 0 0 3px rgba(13, 13, 9, 0.08);
   --input-border-focus: #3a3d48;
   --color-danger: #c2372b;
@@ -52,6 +55,12 @@ body {
 .gio-arrive { animation: gio-arrive var(--dur-dialog-in) var(--ease-out) both; }
 @keyframes gio-arrive { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
+/* Menus and popovers grow from their trigger (CLAUDE.md s2): scale .96 + opacity, 180ms in, 120ms out. */
+.gio-pop { transform-origin: var(--pop-origin, top right); box-shadow: var(--shadow-menu); animation: gio-pop-in var(--dur-menu-in) var(--ease-out) both; }
+.gio-pop[data-state='closed'] { animation: gio-pop-out var(--dur-menu-out) var(--ease-out) both; }
+@keyframes gio-pop-in { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: none; } }
+@keyframes gio-pop-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: scale(0.96); } }
+
 /* Focus: instant 2px purple outline, never removed, never on mouse click. */
 :focus-visible { outline: 2px solid #6f3ff5; outline-offset: 2px; }
 :focus:not(:focus-visible) { outline: none; }
@@ -59,5 +68,9 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .gio-pressable:active:not(:disabled) { transform: none; }
   .gio-arrive { animation-duration: 1ms; }
+  .gio-pop, .gio-pop[data-state='closed'] { animation-name: gio-fade-in; }
+  .gio-pop[data-state='closed'] { animation-name: gio-fade-out; }
   .gio-shimmer { animation: none; background: #efede8; }
 }
+@keyframes gio-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes gio-fade-out { from { opacity: 1; } to { opacity: 0; } }
