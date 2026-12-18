@@ -1,7 +1,7 @@
 // Gio Helper's service worker: holds the session, answers the side panel,
 // calls Gio, reads LinkedIn pages through the content script and catches
 // LinkedIn's Save-to-PDF downloads.
-import { API_URL, ATS_URL, SUPABASE_ANON_KEY } from '@/lib/config'
+import { AGENT_URL, API_URL, ATS_URL, SUPABASE_ANON_KEY } from '@/lib/config'
 import {
   AUTH_CHANGED, RESUME_CAUGHT,
   type AuthState, type PendingResume, type SignedIn, type WorkerRequest, type WorkerResponse,
@@ -36,10 +36,10 @@ class GatewayError extends Error {
   }
 }
 
-async function callApi<T>(action: string, body: Record<string, unknown> = {}): Promise<T> {
+async function callApi<T>(action: string, body: Record<string, unknown> = {}, url: string = API_URL): Promise<T> {
   const session = await currentSession()
   if (!session) throw new GatewayError('Not signed in.', 401, 'SIGN_IN')
-  const res = await fetch(API_URL, {
+  const res = await fetch(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -231,6 +231,14 @@ async function handle(request: WorkerRequest): Promise<WorkerResponse> {
           const code = err.code ?? (err.status === 401 ? 'unauthorized' : err.status === 403 ? 'refused' : undefined)
           return { ok: false, error: err.message, code }
         }
+        throw err
+      }
+    }
+    case 'agent': {
+      try {
+        return { ok: true, data: await callApi(request.action, request.body, AGENT_URL) }
+      } catch (err) {
+        if (err instanceof GatewayError) return { ok: false, error: err.message, code: err.code ?? (err.status === 401 ? 'unauthorized' : undefined) }
         throw err
       }
     }

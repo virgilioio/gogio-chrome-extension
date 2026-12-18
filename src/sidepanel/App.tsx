@@ -7,6 +7,7 @@ import { ProfileView } from './profile/ProfileView'
 import type { SignedIn } from '@/lib/messages'
 import { FindBox } from './find/FindBox'
 import { FindResults } from './find/FindResults'
+import { AgentCard } from './agent/AgentCard'
 
 function Header({ me, onSignOut }: { me?: SignedIn; onSignOut?: () => void }) {
   return (
@@ -59,6 +60,7 @@ function ThisPage({ url }: { url: string | null }) {
   return (
     <div className="gio-arrive space-y-3 p-4">
       <FindBox hint={hint} />
+      <AgentCard person={null} candidate={null} url={null} onProfile={false} />
       <FindResults />
     </div>
   )

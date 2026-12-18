@@ -12,6 +12,7 @@ import { useProfile, type ReadState } from './useProfile'
 import { AskGio } from './AskGio'
 import { PeopleLikeThis } from '../find/PeopleLikeThis'
 import { FindResults } from '../find/FindResults'
+import { AgentCard } from '../agent/AgentCard'
 
 const FIT_POLL_MS = 6000
 const FIT_POLL_LIMIT_MS = 5 * 60_000
@@ -278,6 +279,7 @@ export function ProfileView({ tabId, url, title }: Props) {
       {key && lookup?.phase === 'ready' && (
         <>
           <AskGio profileKey={key} person={person} candidate={candidate} />
+          <AgentCard person={person} candidate={candidate} url={url} onProfile />
           <PeopleLikeThis person={person} candidate={candidate} />
           <FindResults />
         </>

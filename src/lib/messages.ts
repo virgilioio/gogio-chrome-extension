@@ -40,6 +40,8 @@ export type WorkerRequest =
   | { type: 'auth.signOut' }
   /** One call to chrome-extension-api: { action, ...body }. */
   | { type: 'api'; action: string; body?: Record<string, unknown> }
+  /** One call to helper-agent (Let Gio work): start, step, stop, get, list. */
+  | { type: 'agent'; action: string; body?: Record<string, unknown> }
   /** Reads the LinkedIn profile open in the tab the panel sits beside. */
   | { type: 'page.read'; tabId: number }
   | { type: 'resume.pending' }
