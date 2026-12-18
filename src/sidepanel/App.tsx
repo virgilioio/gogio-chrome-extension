@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Button } from '@/ui/Button'
 import { Card } from '@/ui/Card'
-import { GioGlyph } from '@/ui/GioGlyph'
 import { useAuth } from './useAuth'
 import { pageKind, useActivePage } from './useActivePage'
 import { AccountMenu } from './AccountMenu'
@@ -64,21 +63,9 @@ function Notice({ title, body, action }: { title: string; body: string; action?:
   )
 }
 
-function EmptyThread({ onProfile, name }: { onProfile: boolean; name: string | null }) {
-  return (
-    <div className="gio-arrive flex h-full flex-col items-center justify-center px-6 py-10 text-center" data-empty-thread>
-      <GioGlyph size={28} />
-      <h1 className="mt-4 font-poppins text-[17px] font-semibold tracking-[-0.02em]">
-        {onProfile && name ? `Ask Gio about ${name}` : 'Ask Gio'}
-        <span className="text-lilac">.</span>
-      </h1>
-      <p className="mt-1 max-w-[280px] text-[13px] text-virgilio-muted">
-        {onProfile
-          ? 'Gio knows this profile and your jobs. Tag a job with @ to give it the whole pipeline.'
-          : 'Find people, build shortlists and save them to a job. Tag a job with @ to give Gio the whole pipeline.'}
-      </p>
-    </div>
-  )
+/** An empty conversation is the bare wall: the strip above, the suggestions and the box below say what to do. */
+function EmptyThread() {
+  return <div className="h-full" data-empty-thread />
 }
 
 function Header({ me, onSignOut, extra }: { me?: SignedIn; onSignOut?: () => void; extra?: ReactNode }) {
@@ -161,7 +148,7 @@ function Chat({ me, onSignOut, tabId, url, title }: ChatProps) {
           starting={state.starting}
           busy={state.busy}
           error={state.error}
-          empty={<EmptyThread onProfile={onProfile} name={first} />}
+          empty={<EmptyThread />}
           onAnswer={(yes, text) => void answer(yes, text)}
           onRetry={() => void retry()}
           onListSaved={onListSaved}
