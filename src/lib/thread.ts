@@ -19,6 +19,9 @@ export interface ListRow {
   candidate_id: string | null
   linkedin_url: string | null
   match_score: number | null
+  country?: string | null
+  /** false when the person is known to be outside the search's places. */
+  in_place?: boolean | null
 }
 
 export interface ListPick {
@@ -30,10 +33,14 @@ export interface ListData {
   project_id: string
   name: string
   url: string
-  counts: { gio: number; pdl: number; apollo: number; total: number }
+  counts: { gio: number; pdl: number; apollo: number; total: number; outside?: number }
   rows: ListRow[]
   title: string | null
   picks: ListPick[] | null
+  /** The job the search is for, when it is one job's own search. */
+  job?: { id: string; title: string; job_code: string | null } | null
+  /** The countries the search is for. */
+  places?: string[]
 }
 
 export interface Step {
@@ -252,6 +259,34 @@ export function sendText(text: string): string {
   return text.replace(/[ \t]+\n/g, '\n').trim()
 }
 
+export interface TagSegment {
+  text: string
+  tag: boolean
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * The text split into plain parts and tags ("@Title" at a word start), so a
+ * tag can be drawn in blue in the box and in a sent bubble. Longest title
+ * first, so "@Senior Android Engineer" is never cut at "@Senior Android".
+ */
+export function tagSegments(text: string, tags: Array<Pick<TurnJob, 'title'>>): TagSegment[] {
+  const titles = [...new Set(tags.map((t) => t.title).filter(Boolean))].sort((a, b) => b.length - a.length)
+  if (!text || !titles.length) return text ? [{ text, tag: false }] : []
+  const re = new RegExp(`(^|\\s)(@(?:${titles.map(escapeRe).join('|')}))`, 'g')
+  const out: TagSegment[] = []
+  let last = 0
+  for (const m of text.matchAll(re)) {
+    const at = (m.index ?? 0) + m[1].length
+    if (at > last) out.push({ text: text.slice(last, at), tag: false })
+    out.push({ text: m[2], tag: true })
+    last = at + m[2].length
+  }
+  if (last < text.length) out.push({ text: text.slice(last), tag: false })
+  return out
+}
+
 // ---------- turns and steps ----------
 
 export function stepsOfTurn(steps: Step[], n: number): Step[] {
@@ -310,14 +345,23 @@ export function rowLine(row: ListRow): string | null {
   return sub || null
 }
 
-/** "5 picked of 42 found" / "10 of 42 found" / "Nobody found". */
+/** "5 picked of 42 found" / "10 of 42 found" / "Nobody found", then "9 outside the US and Canada" when the search has places. */
 export function listCount(list: ListData): string {
   const total = list.counts.total
   if (!total) return 'Nobody found'
   const keys = new Set(list.rows.map((r) => r.key))
   const picked = (list.picks ?? []).filter((p) => keys.has(p.key)).length
-  if (picked) return `${picked} picked of ${total} found`
-  return `${Math.min(list.rows.length, total)} of ${total} found`
+  const head = picked ? `${picked} picked of ${total} found` : `${Math.min(list.rows.length, total)} of ${total} found`
+  const outside = list.counts.outside ?? 0
+  return outside ? `${head} \u00b7 ${outside} outside ${placesText(list.places ?? [])}` : head
+}
+
+/** "the US", "the US and Canada", "Mexico, Colombia and Peru"; "the job's places" when none are named. */
+export function placesText(places: string[]): string {
+  const short = places.map((p) => (p === 'United States' ? 'the US' : p === 'United Kingdom' ? 'the UK' : p))
+  if (!short.length) return 'the search\u2019s places'
+  if (short.length === 1) return short[0]
+  return `${short.slice(0, -1).join(', ')} and ${short[short.length - 1]}`
 }
 
 /** Picks first, in Gio's order, then the rest as the search ranked them. */

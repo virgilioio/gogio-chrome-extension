@@ -3,7 +3,7 @@ import { Button } from '@/ui/Button'
 import { GioGlyph } from '@/ui/GioGlyph'
 import { Markdown } from '@/ui/Markdown'
 import { Check, ChevronDown } from '@/ui/icons'
-import { isEnded, stepsOfTurn, workingLine, yesLabel, type AgentQuestion, type RunView, type Step, type Turn } from '@/lib/thread'
+import { isEnded, stepsOfTurn, tagSegments, workingLine, yesLabel, type AgentQuestion, type RunView, type Step, type Turn } from '@/lib/thread'
 import { ListCard } from './ListCard'
 
 function Glyph({ step }: { step: Step }) {
@@ -69,21 +69,23 @@ function Question({ q, busy, onAnswer }: { q: AgentQuestion; busy: boolean; onAn
   )
 }
 
+/** Your message, with each tagged job in blue inside the sentence. */
 function UserBubble({ text, jobs }: { text: string; jobs: Turn['jobs'] }) {
+  const segments = tagSegments(text, jobs)
   return (
     <div className="flex justify-end" data-turn-user>
       <div className="max-w-[88%] rounded-2xl rounded-br-md bg-[#F1F0EC] px-3 py-2 text-[13px] leading-[19px]">
-        <span className="whitespace-pre-wrap break-words">{text}</span>
-        {jobs.length > 0 && (
-          <span className="mt-1.5 flex flex-wrap gap-1">
-            {jobs.map((j) => (
-              <span key={j.id} className="inline-flex max-w-full items-center rounded-full border border-virgilio-border bg-white px-2 py-px text-[11px]">
-                <span className="truncate">{j.title}</span>
-                {j.job_code && <span className="ml-1 shrink-0 text-virgilio-muted">{j.job_code}</span>}
+        <span className="whitespace-pre-wrap break-words">
+          {segments.map((seg, i) =>
+            seg.tag ? (
+              <span key={i} className="font-medium text-virgilio-blue" data-tag>
+                {seg.text}
               </span>
-            ))}
-          </span>
-        )}
+            ) : (
+              <span key={i}>{seg.text}</span>
+            ),
+          )}
+        </span>
       </div>
     </div>
   )

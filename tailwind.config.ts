@@ -15,6 +15,8 @@ export default {
         'virgilio-border': '#E7E8EE',
         'virgilio-success': '#12B886',
         'virgilio-error': '#FA5252',
+        /** Tags in the chat (a job tagged with @): the ATS's blue. */
+        'virgilio-blue': '#2563EB',
         noir: '#0D0D09',
         lilac: '#D7C5FB',
         danger: '#C2372B',

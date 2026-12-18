@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 
 import { Button } from '@/ui/Button'
 import { ArrowUp, Briefcase, FileText, MessageSquarePlus, Plus, Square } from '@/ui/icons'
 import type { JobOption } from '@/lib/api'
-import { filterJobs, insertTag, sendText, tagQuery, tagsInText, type TurnJob } from '@/lib/thread'
+import { filterJobs, insertTag, sendText, tagQuery, tagSegments, tagsInText, type TurnJob } from '@/lib/thread'
 import { useJobs } from '../profile/AddToJob'
 
 const MAX_ROWS = 6
@@ -35,19 +35,33 @@ export function Composer({ working, disabled, placeholder, suggestions, onSend, 
   const [plusOpen, setPlusOpen] = useState(false)
   const [plusLeaving, setPlusLeaving] = useState(false)
   const areaRef = useRef<HTMLTextAreaElement>(null)
+  const mirrorRef = useRef<HTMLDivElement>(null)
   const plusRef = useRef<HTMLDivElement>(null)
   const { jobs, error: jobsError } = useJobs()
   const listId = useId()
 
-  // Grow to the content, up to six lines, then scroll.
+  // Grow to the content, up to six lines, then scroll. The mirror behind the
+  // box (it draws the text, with tags in blue) takes the same height.
   useEffect(() => {
     const el = areaRef.current
     if (!el) return
     el.style.height = 'auto'
     const max = LINE * MAX_ROWS + 16
-    el.style.height = `${Math.min(el.scrollHeight, max)}px`
-    el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden'
+    const height = `${Math.min(el.scrollHeight, max)}px`
+    const overflow = el.scrollHeight > max ? 'auto' : 'hidden'
+    el.style.height = height
+    el.style.overflowY = overflow
+    const m = mirrorRef.current
+    if (m) {
+      m.style.height = height
+      m.style.overflowY = overflow
+      m.scrollTop = el.scrollTop
+    }
   }, [text])
+  const syncScroll = () => {
+    if (mirrorRef.current && areaRef.current) mirrorRef.current.scrollTop = areaRef.current.scrollTop
+  }
+  const segments = useMemo(() => tagSegments(text, tags), [text, tags])
 
   const query = pickerOpen ? tagQuery(text, caret) : null
   const options: JobOption[] = useMemo(() => (query ? filterJobs(jobs ?? [], query.query) : []), [jobs, query])
@@ -271,21 +285,42 @@ export function Composer({ working, disabled, placeholder, suggestions, onSend, 
             )}
           </div>
 
-          <textarea
-            ref={areaRef}
-            value={text}
-            rows={1}
-            disabled={disabled}
-            placeholder={placeholder}
-            aria-label="Message Gio"
-            aria-controls={pickerOpen ? listId : undefined}
-            aria-expanded={pickerOpen || undefined}
-            onChange={(e) => onChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
-            onKeyUp={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
-            onClick={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
-            onKeyDown={onKey}
-            className="min-h-[32px] min-w-0 flex-1 resize-none bg-transparent px-1.5 py-[6px] text-[13px] leading-[20px] text-virgilio-text placeholder:text-[#8A8F9E] focus:outline-none disabled:text-virgilio-muted"
-          />
+          <div className="relative min-w-0 flex-1">
+            {/* The text as drawn: the textarea above it is transparent and keeps the caret, selection and typing. */}
+            <div
+              ref={mirrorRef}
+              aria-hidden="true"
+              data-mirror
+              className={`pointer-events-none absolute inset-x-0 top-0 min-h-[32px] whitespace-pre-wrap break-words px-1.5 py-[6px] text-[13px] leading-[20px] ${disabled ? 'text-virgilio-muted' : 'text-virgilio-text'}`}
+            >
+              {segments.map((seg, i) =>
+                seg.tag ? (
+                  <span key={i} className="text-virgilio-blue" data-tag>
+                    {seg.text}
+                  </span>
+                ) : (
+                  <span key={i}>{seg.text}</span>
+                ),
+              )}
+              {'\u200b'}
+            </div>
+            <textarea
+              ref={areaRef}
+              value={text}
+              rows={1}
+              disabled={disabled}
+              placeholder={placeholder}
+              aria-label="Message Gio"
+              aria-controls={pickerOpen ? listId : undefined}
+              aria-expanded={pickerOpen || undefined}
+              onChange={(e) => onChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
+              onKeyUp={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
+              onClick={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
+              onKeyDown={onKey}
+              onScroll={syncScroll}
+              className="relative block min-h-[32px] w-full resize-none bg-transparent px-1.5 py-[6px] text-[13px] leading-[20px] text-transparent caret-virgilio-text placeholder:text-[#8A8F9E] focus:outline-none"
+            />
+          </div>
 
           {working ? (
             <Button className="h-8 w-8 shrink-0 px-0" aria-label="Stop" onClick={onStop} data-stop>

@@ -10,6 +10,7 @@ import {
   pageContext,
   pageLine,
   pageNowKind,
+  placesText,
   rowLine,
   savedText,
   saveLabel,
@@ -18,6 +19,7 @@ import {
   stripChip,
   suggestions,
   tagQuery,
+  tagSegments,
   tagsInText,
   whenText,
   workingLine,
@@ -119,6 +121,10 @@ test('list cards: picks first, counts, what can be saved', () => {
   assert.equal(listCount(list), '1 picked of 42 found')
   assert.equal(listCount({ ...list, picks: null }), '3 of 42 found')
   assert.equal(listCount({ ...list, counts: { gio: 0, pdl: 0, apollo: 0, total: 0 } }), 'Nobody found')
+  assert.equal(listCount({ ...list, counts: { ...list.counts, outside: 9 }, places: ['United States', 'Canada'] }), '1 picked of 42 found \u00b7 9 outside the US and Canada')
+  assert.equal(placesText([]), 'the search\u2019s places')
+  assert.equal(placesText(['Mexico']), 'Mexico')
+  assert.equal(placesText(['Mexico', 'Colombia', 'Peru']), 'Mexico, Colombia and Peru')
   assert.deepEqual(orderedRows(list).map((r) => `${r.row.key}${r.picked ? '*' : ''}`), ['c*', 'a', 'b'])
   assert.equal(rowLine(list.rows[0]), 'Designer at Kavak \u00b7 CDMX')
   assert.equal(rowLine(list.rows[1]), null)
@@ -137,4 +143,17 @@ test('suggestions follow the situation', () => {
   assert.equal(suggestions({ onProfile: true, person, candidate: candidate([job()]) })[0], "Check Priya's Gio Fit and suggest the next step")
   assert.equal(suggestions({ onProfile: true, person, candidate: candidate([]) })[0], 'Add Priya to the right job')
   assert.equal(suggestions({ onProfile: false, person: null, candidate: null }).length, 3)
+})
+
+test('tags are split out of the text, longest title first, at word starts only', () => {
+  const tags = [{ id: 'j1', title: 'Senior Android' }, { id: 'j2', title: 'Senior Android Engineer' }]
+  assert.deepEqual(tagSegments('Five for @Senior Android Engineer please', tags), [
+    { text: 'Five for ', tag: false },
+    { text: '@Senior Android Engineer', tag: true },
+    { text: ' please', tag: false },
+  ])
+  assert.deepEqual(tagSegments('@Senior Android\nnext', tags), [{ text: '@Senior Android', tag: true }, { text: '\nnext', tag: false }])
+  assert.deepEqual(tagSegments('mail@Senior Android', tags), [{ text: 'mail@Senior Android', tag: false }])
+  assert.deepEqual(tagSegments('plain', []), [{ text: 'plain', tag: false }])
+  assert.deepEqual(tagSegments('', tags), [])
 })

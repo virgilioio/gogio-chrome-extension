@@ -4,7 +4,7 @@ import { StatusLine } from '@/ui/Field'
 import { askWorker } from '@/lib/messages'
 import type { AddResponse, AddTarget } from '@/lib/api'
 import { LANE_LABEL, type FindLane } from '@/lib/find'
-import { addBodyFor, canSaveRow, listCount, orderedRows, saveLabel, savedText, type ListData } from '@/lib/thread'
+import { addBodyFor, canSaveRow, listCount, orderedRows, placesText, saveLabel, savedText, type ListData } from '@/lib/thread'
 import { AddToJob } from '../profile/AddToJob'
 
 interface Props {
@@ -72,6 +72,12 @@ export function ListCard({ list, onSaved }: Props) {
         <div className="min-w-0">
           <div className="truncate text-[13px] font-medium">{list.title ?? list.name}</div>
           <div className="text-[12px] text-virgilio-muted">{listCount(list)}</div>
+          {list.job && (
+            <div className="truncate text-[12px] text-virgilio-muted" data-list-job>
+              Linked to <span className="text-virgilio-blue">{list.job.title}</span>
+              {list.job.job_code && <span> {list.job.job_code}</span>}
+            </div>
+          )}
         </div>
         <button type="button" className="shrink-0 text-[12px] font-medium underline-offset-2 hover:underline" onClick={() => void askWorker({ type: 'open', url: list.url })}>
           Open in Gio
@@ -103,6 +109,7 @@ export function ListCard({ list, onSaved }: Props) {
                 <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-virgilio-muted">
                   {laneWord(row.lane) && <span>{laneWord(row.lane)}</span>}
                   {row.match_score != null && <span className="tabular-nums">Match {row.match_score}</span>}
+                  {row.in_place === false && <span className="text-[#B45309]" data-outside>Outside {placesText(list.places ?? [])}</span>}
                   {!savable && <span>Save from the Find page</span>}
                 </span>
                 {why && <span className="mt-0.5 block text-[12px] leading-[17px]">{why}</span>}
