@@ -1,0 +1,114 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  browserProgress,
+  elementLabel,
+  isCheckpoint,
+  isSearchField,
+  isWriteLabel,
+  openableUrl,
+  pageKindOf,
+  pauseFor,
+  pauseKindFor,
+  roleOf,
+  workTabLine,
+  type BrowserCall,
+} from '../src/lib/browser.ts'
+
+const call = (name: BrowserCall['name'], input: Record<string, unknown> = {}): BrowserCall => ({ id: 'c1', name, input })
+
+test('only LinkedIn and Gio open, over https, without the hash', () => {
+  assert.equal(openableUrl('https://www.linkedin.com/in/priya#top'), 'https://www.linkedin.com/in/priya')
+  assert.equal(openableUrl('https://linkedin.com/search/results/people/?keywords=designer'), 'https://linkedin.com/search/results/people/?keywords=designer')
+  assert.equal(openableUrl('https://mx.linkedin.com/in/priya'), 'https://mx.linkedin.com/in/priya')
+  assert.equal(openableUrl('https://app.gogio.io/jobs/j1'), 'https://app.gogio.io/jobs/j1')
+  assert.equal(openableUrl('http://www.linkedin.com/in/priya'), null)
+  assert.equal(openableUrl('https://evil-linkedin.com/in/priya'), null)
+  assert.equal(openableUrl('https://www.google.com'), null)
+  assert.equal(openableUrl(42), null)
+  assert.equal(openableUrl('not a url'), null)
+})
+
+test('page kinds', () => {
+  assert.equal(pageKindOf('https://www.linkedin.com/in/priya/'), 'profile')
+  assert.equal(pageKindOf('https://www.linkedin.com/talent/hire/123/profile/abc'), 'recruiter')
+  assert.equal(pageKindOf('https://www.linkedin.com/search/results/people/?keywords=x'), 'search')
+  assert.equal(pageKindOf('https://www.linkedin.com/feed/'), 'linkedin')
+  assert.equal(pageKindOf('https://app.gogio.io/candidates'), 'gio')
+  assert.equal(pageKindOf('https://example.com'), 'other')
+  assert.equal(pageKindOf(null), 'other')
+})
+
+test('labels that write to someone are refused to the generic click', () => {
+  for (const label of ['Connect', 'Message', 'Send', 'Send invitation', 'Follow', 'Like', 'Comment', 'Repost', 'Invite Priya to connect', 'Conectar', 'Enviar mensaje', 'Seguir', 'Pending', 'More actions, send InMail']) {
+    assert.equal(isWriteLabel(label), true, label)
+  }
+  for (const label of ['Show all 24 messages', 'See more', 'Experience', 'Priya Raman', 'Contact info', 'Messaging', 'View full profile', 'About', 'Skills', '']) {
+    assert.equal(isWriteLabel(label), false, label)
+  }
+  assert.equal(isWriteLabel('Show more and connect'), true)
+})
+
+test('a checkpoint is noticed from the address, the title or the words', () => {
+  assert.equal(isCheckpoint('https://www.linkedin.com/checkpoint/challenge/x', 'LinkedIn', ''), true)
+  assert.equal(isCheckpoint('https://www.linkedin.com/authwall?trk=x', '', ''), true)
+  assert.equal(isCheckpoint('https://www.linkedin.com/in/priya', 'Security Verification | LinkedIn', ''), true)
+  assert.equal(isCheckpoint('https://www.linkedin.com/in/priya', 'Priya Raman | LinkedIn', "We noticed some unusual activity. Let's do a quick security check."), true)
+  assert.equal(isCheckpoint('https://www.linkedin.com/in/priya', 'Priya Raman | LinkedIn', 'Head of Design at Acme'), false)
+})
+
+test('a human pace: longer before a profile, one scroll at a time', () => {
+  assert.equal(pauseFor('action', 0), 1500)
+  assert.ok(pauseFor('action', 0.999) <= 4000 && pauseFor('action', 0.999) > 3900)
+  assert.equal(pauseFor('profile', 0), 6000)
+  assert.ok(pauseFor('profile', 0.999) <= 10000 && pauseFor('profile', 0.999) > 9900)
+  assert.equal(pauseFor('scroll', 0.5), 1350)
+  assert.equal(pauseFor('type', 0.5), 1000)
+  assert.ok(pauseFor('action') >= 1500 && pauseFor('action') <= 4000)
+  assert.equal(pauseKindFor(call('open_page'), true), 'profile')
+  assert.equal(pauseKindFor(call('open_page'), false), 'action')
+  assert.equal(pauseKindFor(call('scroll'), false), 'scroll')
+  assert.equal(pauseKindFor(call('type_text'), false), 'type')
+  assert.equal(pauseKindFor(call('click'), false), 'action')
+  assert.equal(pauseKindFor(call('send_connection'), false), 'action')
+})
+
+test('roles and labels the model reads', () => {
+  assert.equal(roleOf('a', null, null, false), 'link')
+  assert.equal(roleOf('button', null, null, false), 'button')
+  assert.equal(roleOf('input', 'search', null, false), 'searchbox')
+  assert.equal(roleOf('input', 'text', null, false), 'textbox')
+  assert.equal(roleOf('div', null, 'combobox', false), 'combobox')
+  assert.equal(roleOf('div', null, null, true), 'textbox')
+  assert.equal(roleOf('div', null, null, false), 'element')
+  assert.equal(elementLabel({ aria: ' Search ', text: 'x' }), 'Search')
+  assert.equal(elementLabel({ aria: '', text: '  Priya   Raman ' }), 'Priya Raman')
+  assert.equal(elementLabel({ placeholder: 'Search by title' }), 'Search by title')
+  assert.equal(elementLabel({ text: 'a'.repeat(100) }).length, 80)
+  assert.equal(elementLabel({}), '')
+})
+
+test('typing goes only into search boxes', () => {
+  assert.equal(isSearchField({ role: 'searchbox' }), true)
+  assert.equal(isSearchField({ role: 'combobox' }), true)
+  assert.equal(isSearchField({ role: 'textbox', type: 'search' }), true)
+  assert.equal(isSearchField({ role: 'textbox', placeholder: 'Search by title, skill or company' }), true)
+  assert.equal(isSearchField({ role: 'textbox', aria: 'Buscar' }), true)
+  assert.equal(isSearchField({ role: 'textbox', inSearchForm: true }), true)
+  assert.equal(isSearchField({ role: 'textbox', placeholder: 'Add a note' }), false)
+  assert.equal(isSearchField({ role: 'textbox', aria: 'Write a message' }), false)
+  assert.equal(isSearchField({ role: 'button', placeholder: 'search' }), false)
+})
+
+test('progress words and the working-tab line', () => {
+  assert.equal(browserProgress(call('open_page'), 'pause'), 'Pausing, as a person would\u2026')
+  assert.equal(browserProgress(call('open_page'), 'run'), 'Opening the page\u2026')
+  assert.equal(browserProgress(call('click'), 'run'), 'Clicking\u2026')
+  assert.equal(browserProgress(call('send_connection'), 'run'), 'Sending the connection request\u2026')
+  assert.equal(browserProgress(call('read_page'), 'read'), 'Reading the page\u2026')
+  assert.equal(workTabLine(null, false), null)
+  assert.equal(workTabLine({ title: 'Priya', url: 'https://www.linkedin.com/in/priya' }, true), null)
+  assert.equal(workTabLine({ title: 'Priya', url: 'https://www.linkedin.com/in/priya' }, false), 'Gio is working in another tab on LinkedIn')
+  assert.equal(workTabLine({ title: null, url: 'https://www.linkedin.com/talent/search' }, false), 'Gio is working in another tab on LinkedIn Recruiter')
+  assert.equal(workTabLine({ title: null, url: 'https://app.gogio.io/jobs' }, false), 'Gio is working in another tab on Gio')
+})

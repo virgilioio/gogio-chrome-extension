@@ -1,0 +1,219 @@
+// Gio's hands in the browser (phase 2, 2026-12-18): the pure rules behind the
+// browser steps the agent asks for and the extension runs in Gio's working
+// tab. Kept apart from the worker and the content script so they can be
+// tested from test/browser.test.ts. The server (helper-agent) has the same
+// address and page-kind rules; change both together.
+
+export type PageKind = 'profile' | 'search' | 'recruiter' | 'gio' | 'linkedin' | 'other'
+
+/** One browser tool call from the server. */
+export interface BrowserCall {
+  id: string
+  name: string
+  input: Record<string, unknown>
+}
+
+/** One thing on the page the model may click or type into. */
+export interface PageElement {
+  ref: number
+  role: string
+  label: string
+  href: string | null
+  /** A control that writes to someone (Connect, Message, Send...): never clicked, only through the send tools. */
+  write: boolean
+}
+
+/** What the content script reads off the working tab. */
+export interface PageState {
+  url: string
+  title: string
+  kind: PageKind
+  text: string
+  elements: PageElement[]
+  checkpoint: boolean
+  /** On a profile: the person as Gio's reader structured them (filled by the worker). */
+  person: Record<string, unknown> | null
+}
+
+/** What the extension answers for one browser call. */
+export interface BrowserResult {
+  id: string
+  ok: boolean
+  page: PageState | null
+  error: string | null
+  code: string | null
+  /** For a click: what was clicked. For a send: sent, pending, connected, no_button, text_mismatch. */
+  note: string | null
+}
+
+export const PAGE_TEXT_MAX = 14_000
+export const ELEMENTS_MAX = 120
+export const LABEL_MAX = 80
+
+/** Profiles Gio may open in one conversation; the server keeps the same number. */
+export const OPENS_PER_THREAD = 25
+
+/** `https://www.linkedin.com/...` (Recruiter under /talent included) or `https://app.gogio.io/...`, else null. */
+export function openableUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  let u: URL
+  try {
+    u = new URL(raw.trim())
+  } catch {
+    return null
+  }
+  if (u.protocol !== 'https:') return null
+  const host = u.hostname.toLowerCase()
+  if (host === 'linkedin.com' || host === 'www.linkedin.com' || host.endsWith('.linkedin.com') || host === 'app.gogio.io') {
+    u.hash = ''
+    return u.toString()
+  }
+  return null
+}
+
+/** What kind of page an address is, from the address alone. */
+export function pageKindOf(url: string | null | undefined): PageKind {
+  if (!url) return 'other'
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return 'other'
+  }
+  const host = u.hostname.toLowerCase()
+  if (host === 'app.gogio.io') return 'gio'
+  if (host === 'linkedin.com' || host.endsWith('linkedin.com')) {
+    if (/^\/in\/[^/]+/.test(u.pathname)) return 'profile'
+    if (/^\/(talent|recruiter)\//.test(u.pathname)) return 'recruiter'
+    if (/^\/search\//.test(u.pathname)) return 'search'
+    return 'linkedin'
+  }
+  return 'other'
+}
+
+/**
+ * A control that writes to someone or publishes something: Connect, Message,
+ * InMail, Send, Follow, Like, Comment, Post, Share, Endorse, Accept, Withdraw,
+ * Report, Block... in LinkedIn's English, Spanish and Portuguese. The generic
+ * click refuses these; only the send tools, with the recruiter's word, reach
+ * Connect and Message.
+ */
+const WRITE_WORDS = [
+  // English
+  'connect', 'message', 'inmail', 'send', 'follow', 'unfollow', 'like', 'celebrate', 'support', 'love', 'insightful', 'funny', 'react',
+  'comment', 'reply', 'post', 'share', 'repost', 'endorse', 'recommend', 'accept', 'ignore', 'withdraw', 'invite', 'subscribe', 'report', 'block', 'remove connection', 'pending',
+  'add note', 'add a note', 'send without a note', 'send invitation', 'send now', 'apply', 'easy apply', 'save', 'join', 'request',
+  // Spanish
+  'conectar', 'mensaje', 'enviar', 'seguir', 'dejar de seguir', 'recomendar', 'comentar', 'publicar', 'compartir', 'aceptar', 'ignorar', 'retirar', 'invitar', 'suscribir', 'denunciar', 'bloquear', 'pendiente', 'solicitar', 'guardar', 'unirse',
+  // Portuguese
+  'conectar-se', 'mensagem', 'enviar', 'seguir', 'deixar de seguir', 'curtir', 'comentar', 'publicar', 'compartilhar', 'aceitar', 'ignorar', 'retirar', 'convidar', 'denunciar', 'bloquear', 'pendente', 'solicitar', 'salvar',
+]
+
+const WRITE_RE = new RegExp(`(^|[^a-z\\u00e0-\\u00ff])(${WRITE_WORDS.map((w) => w.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')).join('|')})([^a-z\\u00e0-\\u00ff]|$)`, 'i')
+
+export function isWriteLabel(label: string | null | undefined): boolean {
+  const t = (label ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
+  if (!t) return false
+  // "Show all 24 messages" or "Messaging" is a place to go, not a thing that writes.
+  if (/^(show|see|view|ver|mostrar|exibir)\b/.test(t) && !/\b(connect|conectar)\b/.test(t)) return false
+  return WRITE_RE.test(t)
+}
+
+/** A page LinkedIn put in the way: a security check, a sign-in wall, "unusual activity". */
+export function isCheckpoint(url: string | null | undefined, title: string | null | undefined, text?: string | null): boolean {
+  const u = (url ?? '').toLowerCase()
+  if (/linkedin\.com\/(checkpoint|authwall|uas\/login|login|signup)/.test(u)) return true
+  const t = (title ?? '').toLowerCase()
+  if (/security verification|security check|verificaci[oó]n de seguridad|verifica[cç][aã]o de seguran[cç]a|sign in to linkedin|iniciar sesi[oó]n|entrar no linkedin/.test(t)) return true
+  const body = (text ?? '').toLowerCase().slice(0, 4000)
+  return /unusual activity|actividad inusual|atividade incomum|let's do a quick security check|verify (it's|you're) (you|human)/.test(body)
+}
+
+export type PauseKind = 'action' | 'profile' | 'scroll' | 'type'
+
+/** A human pace: how long to wait before an action, in ms. `rand` is in [0, 1). */
+export function pauseFor(kind: PauseKind, rand = Math.random()): number {
+  const r = Math.min(0.999, Math.max(0, rand))
+  const span = (lo: number, hi: number) => Math.round(lo + (hi - lo) * r)
+  if (kind === 'profile') return span(6000, 10_000)
+  if (kind === 'scroll') return span(900, 1800)
+  if (kind === 'type') return span(600, 1400)
+  return span(1500, 4000)
+}
+
+/** The wait a call deserves before it runs: reading a profile takes longer than a scroll. */
+export function pauseKindFor(call: BrowserCall, nextIsProfile: boolean): PauseKind {
+  if (call.name === 'open_page') return nextIsProfile ? 'profile' : 'action'
+  if (call.name === 'scroll') return 'scroll'
+  if (call.name === 'type_text') return 'type'
+  if (call.name === 'read_page') return 'scroll'
+  return 'action'
+}
+
+/** The role the model sees for an element, from what the DOM says. */
+export function roleOf(tag: string, type: string | null, role: string | null, contentEditable: boolean): string {
+  const r = (role ?? '').toLowerCase()
+  if (r === 'combobox' || r === 'searchbox' || r === 'textbox' || r === 'button' || r === 'link' || r === 'tab' || r === 'menuitem' || r === 'option' || r === 'checkbox' || r === 'radio' || r === 'switch') return r
+  const t = tag.toLowerCase()
+  const ty = (type ?? '').toLowerCase()
+  if (t === 'a') return 'link'
+  if (t === 'button') return 'button'
+  if (t === 'select') return 'select'
+  if (t === 'textarea' || contentEditable) return 'textbox'
+  if (t === 'input') {
+    if (ty === 'search') return 'searchbox'
+    if (ty === 'checkbox') return 'checkbox'
+    if (ty === 'radio') return 'radio'
+    if (ty === 'submit' || ty === 'button') return 'button'
+    return 'textbox'
+  }
+  return 'element'
+}
+
+/** The label the model reads: aria-label, else the text, else the placeholder, the title, an image's alt. */
+export function elementLabel(parts: { aria?: string | null; text?: string | null; placeholder?: string | null; title?: string | null; alt?: string | null; value?: string | null }): string {
+  const pick = [parts.aria, parts.text, parts.placeholder, parts.title, parts.alt, parts.value].find((v) => typeof v === 'string' && v.replace(/\s+/g, ' ').trim())
+  const t = (pick ?? '').replace(/\s+/g, ' ').trim()
+  return t.length > LABEL_MAX ? t.slice(0, LABEL_MAX - 1) + '\u2026' : t
+}
+
+/** Only search boxes take typing: LinkedIn's search, Recruiter's, a filter's search field. */
+export function isSearchField(f: { role: string; type?: string | null; placeholder?: string | null; aria?: string | null; name?: string | null; inSearchForm?: boolean }): boolean {
+  if (f.role === 'searchbox') return true
+  if (f.role === 'combobox') return true
+  if (f.role !== 'textbox' && f.role !== 'select') return false
+  if ((f.type ?? '').toLowerCase() === 'search') return true
+  if (f.inSearchForm) return true
+  const words = `${f.placeholder ?? ''} ${f.aria ?? ''} ${f.name ?? ''}`.toLowerCase()
+  return /search|buscar|pesquisar|keywords|palabras clave|palavras-chave|filter|filtrar/.test(words)
+}
+
+/** The live line under a running browser step. */
+export function browserProgress(call: BrowserCall, phase: 'pause' | 'run' | 'read'): string {
+  if (phase === 'pause') return 'Pausing, as a person would\u2026'
+  if (phase === 'read') return 'Reading the page\u2026'
+  switch (call.name) {
+    case 'open_page':
+      return 'Opening the page\u2026'
+    case 'click':
+      return 'Clicking\u2026'
+    case 'type_text':
+      return 'Typing\u2026'
+    case 'scroll':
+      return 'Scrolling\u2026'
+    case 'send_connection':
+      return 'Sending the connection request\u2026'
+    case 'send_message':
+      return 'Sending the message\u2026'
+    default:
+      return 'Working in the tab\u2026'
+  }
+}
+
+/** The words for a tab the panel is not looking at. */
+export function workTabLine(tab: { title: string | null; url: string | null } | null, active: boolean): string | null {
+  if (!tab || active) return null
+  const kind = pageKindOf(tab.url)
+  const where = kind === 'gio' ? 'Gio' : kind === 'recruiter' ? 'LinkedIn Recruiter' : 'LinkedIn'
+  return `Gio is working in another tab on ${where}`
+}

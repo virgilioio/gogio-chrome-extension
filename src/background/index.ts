@@ -3,11 +3,13 @@
 // LinkedIn's Save-to-PDF downloads.
 import { AGENT_URL, API_URL, ATS_URL, SUPABASE_ANON_KEY } from '@/lib/config'
 import {
-  AUTH_CHANGED, RESUME_CAUGHT,
-  type AuthState, type PendingResume, type SignedIn, type WorkerRequest, type WorkerResponse,
+  AUTH_CHANGED, BROWSER_PROGRESS, BROWSER_TAB, RESUME_CAUGHT,
+  type AuthState, type BrowserRunResponse, type PendingResume, type SignedIn, type WorkerRequest, type WorkerResponse,
 } from '@/lib/messages'
 import type { PageRead } from '@/lib/pageText'
+import type { LinkedinPerson } from '@/lib/api'
 import { currentSession, signIn, signOut, SignInCancelled, supabase } from './session'
+import { idleBrowser, runBrowserCalls, showWorkTab, stopBrowser, watchWorkTab, workTab, type BrowserDeps } from './browser'
 
 // The toolbar icon opens the side panel (no popup).
 chrome.runtime.onInstalled.addListener(() => {
@@ -116,7 +118,7 @@ function askTab<T>(tabId: number, message: Record<string, unknown>): Promise<Con
 async function ensureContentScript(tabId: number): Promise<void> {
   const pong = await askTab<Record<string, never>>(tabId, { type: 'gio.ping' })
   if (pong?.ok) return
-  await chrome.scripting.executeScript({ target: { tabId }, files: ['content/linkedin.js'] })
+  await chrome.scripting.executeScript({ target: { tabId }, files: ['content/page.js'] })
   const again = await askTab<Record<string, never>>(tabId, { type: 'gio.ping' })
   if (!again?.ok) throw new Error('Gio could not reach this page. Reload the LinkedIn tab and try again.')
 }
@@ -128,6 +130,21 @@ async function readPage(tabId: number): Promise<PageRead> {
   if (!reply.ok) throw new Error(reply.error)
   return reply.page
 }
+
+// ---------- Gio's working tab ----------
+
+const browserDeps: BrowserDeps = {
+  askTab,
+  ensureContentScript,
+  /** The profile text from the working tab goes through Gio's reader, as the panel's own reads do. */
+  async readProfile(page: PageRead) {
+    if (page.text.length < 40) return null
+    const read = await callApi<{ person: LinkedinPerson }>('read_profile', { url: page.url, title: page.title, text: page.text })
+    return read.person ? { ...read.person, linkedin_url: read.person.linkedin_url ?? page.url } : null
+  },
+  broadcast,
+}
+watchWorkTab(browserDeps)
 
 // ---------- resumes ----------
 
@@ -257,6 +274,20 @@ async function handle(request: WorkerRequest): Promise<WorkerResponse> {
       await chrome.tabs.create({ url })
       return { ok: true, data: null }
     }
+    case 'browser.run': {
+      const results = await runBrowserCalls(request.runId, request.calls, browserDeps)
+      return { ok: true, data: { results } satisfies BrowserRunResponse }
+    }
+    case 'browser.stop':
+      stopBrowser()
+      return { ok: true, data: null }
+    case 'browser.idle':
+      await idleBrowser(browserDeps)
+      return { ok: true, data: null }
+    case 'browser.show':
+      return { ok: true, data: await showWorkTab() }
+    case 'browser.status':
+      return { ok: true, data: await workTab() }
     default:
       return { ok: false, error: 'Unknown request.' }
   }
@@ -264,7 +295,7 @@ async function handle(request: WorkerRequest): Promise<WorkerResponse> {
 
 chrome.runtime.onMessage.addListener((message: WorkerRequest | { type: string }, _sender, sendResponse) => {
   if (!message || typeof message !== 'object' || !('type' in message)) return false
-  if (message.type === AUTH_CHANGED || message.type === RESUME_CAUGHT) return false // our own broadcasts, echoed back
+  if (message.type === AUTH_CHANGED || message.type === RESUME_CAUGHT || message.type === BROWSER_PROGRESS || message.type === BROWSER_TAB) return false // our own broadcasts, echoed back
   if (typeof message.type === 'string' && message.type.startsWith('gio.')) return false // content-script traffic
   handle(message as WorkerRequest)
     .then(sendResponse)

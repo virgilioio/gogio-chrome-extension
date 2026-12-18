@@ -3,8 +3,8 @@
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAohSyaeCnlwOAc9tlnRexYld7Uhnc9jykFShIPQVL432oF3zsHNMytvy82OirGONCHgi1HUFY9Vcei8j7/oor3Ii36nZTKazEiyFPAhl+bAyOg2HkAAd3QHi+dxV5WHwFMx4DzRlDUHPgv43VWxYdZf0OLzS6u+wMbZax7Lmj6EhgjqYzlpsYam4WJs24oJslvLt5gShJYDZUECCc1e8aybQzznSmqwLG+LZcKF2DCnko/mC+dhRxhTywd3OcW5d8D93rjjcSajy/9yFzPLd1m/B1ZMeGx7FlJ6xhuKPrE2z5/39WkQQ37hUb/seKhELLZQEYzm4mMUBpkN78Pu0XFQIDAQAB",
   "name": "Gio Helper",
   "short_name": "Gio Helper",
-  "description": "Gio ATS beside LinkedIn: see who is already in Gio, add people to a job or the talent pool, catch their resume, find contact details.",
-  "version": "1.1.0",
+  "description": "Gio ATS beside LinkedIn: chat with Gio, see who is already in Gio, add people to a job, build lists, and let Gio browse and reach out with your word.",
+  "version": "1.2.0",
   "minimum_chrome_version": "114",
   "action": {
     "default_title": "Open Gio Helper",
@@ -32,10 +32,11 @@
     {
       "matches": [
         "https://www.linkedin.com/*",
-        "https://*.linkedin.com/*"
+        "https://*.linkedin.com/*",
+        "https://app.gogio.io/*"
       ],
       "js": [
-        "content/linkedin.js"
+        "content/page.js"
       ],
       "run_at": "document_idle"
     }
@@ -51,6 +52,7 @@
   "host_permissions": [
     "https://etrxjxstjfcozdjumfsj.supabase.co/*",
     "https://www.linkedin.com/*",
-    "https://*.linkedin.com/*"
+    "https://*.linkedin.com/*",
+    "https://app.gogio.io/*"
   ]
 }

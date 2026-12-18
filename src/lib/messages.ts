@@ -34,6 +34,16 @@ export interface PendingResume {
   at: number
 }
 
+import type { BrowserCall, BrowserResult } from './browser'
+
+/** Gio's working tab, as the panel hears about it. */
+export interface WorkTabInfo {
+  tabId: number
+  windowId: number
+  url: string | null
+  title: string | null
+}
+
 export type WorkerRequest =
   | { type: 'auth.status' }
   | { type: 'auth.signIn' }
@@ -49,6 +59,20 @@ export type WorkerRequest =
   | { type: 'resume.take' }
   | { type: 'resume.clear' }
   | { type: 'open'; url: string }
+  /** Runs the agent's browser steps in Gio's working tab, one after another at a human pace. */
+  | { type: 'browser.run'; runId: string; calls: BrowserCall[] }
+  /** Stop: the step in flight is abandoned and the rest are not run. */
+  | { type: 'browser.stop' }
+  /** The conversation ended: the cursor leaves the page. */
+  | { type: 'browser.idle' }
+  /** Brings the working tab to the front. */
+  | { type: 'browser.show' }
+  /** Where the working tab is, or null when Gio has none. */
+  | { type: 'browser.status' }
+
+export interface BrowserRunResponse {
+  results: BrowserResult[]
+}
 
 export type WorkerResponse<T = unknown> =
   | { ok: true; data: T }
@@ -72,3 +96,7 @@ export function askWorker<T = unknown>(request: WorkerRequest): Promise<WorkerRe
 export const AUTH_CHANGED = 'gio.auth.changed'
 /** Fired by the worker when LinkedIn's Save to PDF finishes. */
 export const RESUME_CAUGHT = 'gio.resume.caught'
+/** Fired by the worker while it runs browser steps: { runId, callId, text }. */
+export const BROWSER_PROGRESS = 'gio.browser.progress'
+/** Fired by the worker when the working tab appears, moves or closes: { tab: WorkTabInfo | null }. */
+export const BROWSER_TAB = 'gio.browser.tab'

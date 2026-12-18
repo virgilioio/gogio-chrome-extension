@@ -1,0 +1,576 @@
+// Gio Helper's content script, on LinkedIn (Recruiter included) and Gio ATS.
+// Phase 1: reads the profile on the page when the worker asks, and fetches a
+// file the page is allowed to fetch (a Save-to-PDF link). Phase 2 (2026-12-18):
+// Gio's hands in its working tab: reads any page as text with numbered
+// elements, clicks, types into search boxes, scrolls, and sends a connection
+// request or a message once the recruiter said so, under a drawn cursor so
+// the recruiter sees what Gio does. The generic click refuses anything that
+// writes to someone; only the send steps, which carry the recruiter's word,
+// reach Connect and Message, and they send only the text they were given.
+import { MIN_PAGE_TEXT, PROFILE_SECTIONS, assembleText, clean, dropEchoedLines, isFoldLabel, type PageRead } from '@/lib/pageText'
+import { ELEMENTS_MAX, LABEL_MAX, PAGE_TEXT_MAX, elementLabel, isCheckpoint, isSearchField, isWriteLabel, pageKindOf, roleOf, type PageElement, type PageState } from '@/lib/browser'
+
+declare global {
+  interface Window {
+    __gioHelperContent?: boolean
+    /** The message handler, for tests that load the script as a plain page script. */
+    __gioHelperHandle?: (message: Message) => Promise<unknown>
+  }
+}
+
+type Message =
+  | { type: 'gio.ping' }
+  | { type: 'gio.readPage' }
+  | { type: 'gio.fetchFile'; url: string }
+  | { type: 'gio.pageState' }
+  | { type: 'gio.click'; ref: number }
+  | { type: 'gio.type'; ref: number; text: string; submit: boolean }
+  | { type: 'gio.scroll'; direction: 'down' | 'up' | 'end' | 'top' }
+  | { type: 'gio.cursor'; op: 'show' | 'hide' }
+  | { type: 'gio.send'; action: 'connect' | 'message'; text: string }
+
+// ---------- the profile reader (phase 1) ----------
+
+function sectionOf(doc: Document, id: string): HTMLElement | null {
+  const anchor = doc.getElementById(id)
+  if (!anchor) return null
+  // LinkedIn puts the anchor inside its section; a layout that puts it just before is read the same.
+  const next = anchor.nextElementSibling
+  const section = anchor.closest('section') ?? (next && next.tagName === 'SECTION' ? next : null)
+  return (section as HTMLElement | null) ?? null
+}
+
+function sectionText(doc: Document, id: string): string | null {
+  const section = sectionOf(doc, id)
+  if (!section) return null
+  return dropEchoedLines(clean(section.innerText))
+}
+
+/**
+ * Opens the "...more" folds inside the sections Gio reads (About, Experience,
+ * ...) so the whole text is on the page. Never the top card or the Activity
+ * section: a post preview's "...more" opens the post and leaves the profile.
+ * A button that sits inside a link is a link, left alone.
+ */
+function expandFolds(doc: Document): number {
+  let clicked = 0
+  for (const id of PROFILE_SECTIONS) {
+    const section = sectionOf(doc, id)
+    if (!section) continue
+    const buttons = Array.from(section.querySelectorAll<HTMLButtonElement>('button'))
+      .filter((b) => isFoldLabel(b.innerText) && b.offsetParent !== null && !b.closest('a'))
+      .slice(0, 12)
+    for (const b of buttons) {
+      try {
+        b.click()
+        clicked += 1
+      } catch {
+        /* a fold that refuses stays folded */
+      }
+    }
+  }
+  return clicked
+}
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+function collectText(doc: Document): { text: string; sections: string[] } {
+  const main = doc.querySelector('main') ?? doc.body
+  const parts: Array<{ heading: string; text: string | null }> = []
+  const sections: string[] = []
+  // The top card: the first section of the page, with the name, headline and place.
+  const top = main.querySelector('section')
+  if (top) {
+    parts.push({ heading: 'profile', text: dropEchoedLines(clean((top as HTMLElement).innerText)) })
+    sections.push('profile')
+  }
+  for (const id of PROFILE_SECTIONS) {
+    const text = sectionText(doc, id)
+    if (text) {
+      parts.push({ heading: id, text })
+      sections.push(id)
+    }
+  }
+  // An open Contact info box (or any dialog) carries the email and phone.
+  const dialog = doc.querySelector<HTMLElement>('[role="dialog"]')
+  if (dialog && dialog.offsetParent !== null) {
+    parts.push({ heading: 'contact_info', text: dropEchoedLines(clean(dialog.innerText)) })
+    sections.push('contact_info')
+  }
+  let text = assembleText(parts)
+  if (text.length < 200) {
+    // A layout the anchors don't describe: the whole main column, capped.
+    text = assembleText([{ heading: 'page', text: dropEchoedLines(clean((main as HTMLElement).innerText)) }])
+    sections.push('page')
+  }
+  return { text, sections }
+}
+
+async function readPage(): Promise<PageRead> {
+  const doc = document
+  const before = location.href
+  if (expandFolds(doc) > 0) await wait(350)
+  let read = collectText(doc)
+  // LinkedIn still drawing the profile (a fresh tab, a page just navigated to): one more try.
+  if (read.text.length < MIN_PAGE_TEXT || location.href !== before) {
+    await wait(900)
+    read = collectText(doc)
+  }
+  return { url: location.href, title: doc.title, text: read.text, sections: read.sections }
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let bin = ''
+  const step = 0x8000
+  for (let i = 0; i < bytes.length; i += step) bin += String.fromCharCode(...bytes.subarray(i, i + step))
+  return btoa(bin)
+}
+
+async function fetchFile(url: string): Promise<{ base64: string; size: number; type: string }> {
+  const res = await fetch(url, { credentials: 'include' })
+  if (!res.ok) throw new Error(`The file could not be fetched (${res.status}).`)
+  const buf = new Uint8Array(await res.arrayBuffer())
+  return { base64: toBase64(buf), size: buf.length, type: res.headers.get('content-type') ?? '' }
+}
+
+// ---------- the cursor (phase 2) ----------
+
+const CURSOR_ID = 'gio-helper-cursor'
+let cursorHost: HTMLElement | null = null
+let cursorDot: HTMLElement | null = null
+let cursorX = 0
+let cursorY = 0
+
+const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+
+/** A purple pointer labelled Gio, in its own shadow root, over everything, never in the way of a click. */
+function ensureCursor(): HTMLElement {
+  if (cursorHost && cursorHost.isConnected) return cursorHost
+  const host = document.createElement('div')
+  host.id = CURSOR_ID
+  host.setAttribute('aria-hidden', 'true')
+  host.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;'
+  const root = host.attachShadow({ mode: 'closed' })
+  const style = document.createElement('style')
+  style.textContent = [
+    '.c{position:fixed;left:0;top:0;transform:translate(-9999px,-9999px);will-change:transform;}',
+    '.c.move{transition:transform 480ms cubic-bezier(0.23,1,0.32,1);}',
+    '.c.still{transition:none;}',
+    '.arrow{display:block;filter:drop-shadow(0 1px 2px rgba(13,13,9,.35));}',
+    '.tag{position:absolute;left:14px;top:16px;background:#6F3FF5;color:#fff;font:600 11px/16px Poppins,Inter,system-ui,sans-serif;padding:1px 7px;border-radius:999px;white-space:nowrap;box-shadow:0 1px 2px rgba(13,13,9,.2);}',
+    '.ring{position:absolute;left:-10px;top:-10px;width:24px;height:24px;border-radius:999px;border:2px solid #6F3FF5;opacity:0;transform:scale(.6);}',
+    '.ring.press{animation:gio-press 420ms cubic-bezier(0.23,1,0.32,1) both;}',
+    '@keyframes gio-press{0%{opacity:.9;transform:scale(.6)}100%{opacity:0;transform:scale(1.5)}}',
+    '@media (prefers-reduced-motion: reduce){.c.move{transition:none}.ring.press{animation:none}}',
+  ].join('')
+  const dot = document.createElement('div')
+  dot.className = 'c still'
+  dot.innerHTML =
+    '<div class="ring"></div>' +
+    '<svg class="arrow" width="18" height="22" viewBox="0 0 18 22" fill="none"><path d="M2 2l5.2 16.4 2.9-6.3 6.6-2.1L2 2z" fill="#6F3FF5" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>' +
+    '<span class="tag">Gio</span>'
+  root.append(style, dot)
+  ;(document.body ?? document.documentElement).appendChild(host)
+  cursorHost = host
+  cursorDot = dot
+  return host
+}
+
+function showCursorAt(x: number, y: number, animate: boolean) {
+  ensureCursor()
+  if (!cursorDot) return
+  cursorDot.className = animate && !reducedMotion() ? 'c move' : 'c still'
+  cursorDot.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`
+  cursorX = x
+  cursorY = y
+}
+
+function hideCursor() {
+  if (cursorHost) cursorHost.remove()
+  cursorHost = null
+  cursorDot = null
+}
+
+/** Glides the cursor to the element's middle; the first move comes from off screen without a glide. */
+async function cursorTo(el: Element): Promise<void> {
+  const r = el.getBoundingClientRect()
+  const x = r.left + Math.min(r.width / 2, 40)
+  const y = r.top + r.height / 2
+  const first = !cursorHost || !cursorHost.isConnected || (cursorX === 0 && cursorY === 0)
+  if (first) showCursorAt(x + 60, y + 40, false)
+  await wait(30)
+  showCursorAt(x, y, true)
+  await wait(reducedMotion() ? 60 : 520)
+}
+
+function cursorPress() {
+  const ring = cursorDot?.querySelector<HTMLElement>('.ring')
+  if (!ring) return
+  ring.classList.remove('press')
+  void ring.offsetWidth
+  ring.classList.add('press')
+}
+
+// ---------- the page as the model reads it (phase 2) ----------
+
+const CLICKABLE = 'a[href], button, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="option"], [role="combobox"], [role="searchbox"], [role="textbox"], [role="checkbox"], [role="radio"], [role="switch"], input:not([type="hidden"]), textarea, select, [contenteditable="true"]'
+const REF_ATTR = 'data-gio-ref'
+
+function visible(el: Element): boolean {
+  const h = el as HTMLElement
+  if (h.getAttribute('aria-hidden') === 'true') return false
+  if (h.closest('[aria-hidden="true"]')) return false
+  const style = getComputedStyle(h)
+  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false
+  const r = h.getBoundingClientRect()
+  if (r.width < 4 || r.height < 4) return false
+  if (r.bottom < -200 || r.top > window.innerHeight + 1200) return false
+  return true
+}
+
+function labelOf(el: Element): string {
+  const h = el as HTMLElement
+  const img = h.querySelector<HTMLImageElement>('img[alt]')
+  return elementLabel({
+    aria: h.getAttribute('aria-label') ?? (h.getAttribute('aria-labelledby') ? labelledBy(h) : null),
+    text: h.tagName === 'INPUT' || h.tagName === 'TEXTAREA' || h.tagName === 'SELECT' ? null : h.innerText,
+    placeholder: h.getAttribute('placeholder'),
+    title: h.getAttribute('title'),
+    alt: img?.alt ?? null,
+    value: h.tagName === 'INPUT' ? (h as HTMLInputElement).value : null,
+  })
+}
+
+function labelledBy(el: HTMLElement): string | null {
+  const ids = (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean)
+  const texts = ids.map((id) => document.getElementById(id)?.innerText?.trim()).filter(Boolean)
+  return texts.length ? texts.join(' ') : null
+}
+
+/** The clickable things on the page, numbered; a number sticks to its element until the next read. */
+function collectElements(doc: Document): PageElement[] {
+  for (const old of Array.from(doc.querySelectorAll(`[${REF_ATTR}]`))) old.removeAttribute(REF_ATTR)
+  const out: PageElement[] = []
+  const seen = new Set<Element>()
+  const candidates = Array.from(doc.querySelectorAll(CLICKABLE))
+  // Elements inside the main column first, then the rest, each in document order.
+  const main = doc.querySelector('main')
+  const ordered = main ? [...candidates.filter((e) => main.contains(e)), ...candidates.filter((e) => !main.contains(e))] : candidates
+  let ref = 1
+  for (const el of ordered) {
+    if (seen.has(el) || !visible(el)) continue
+    // A button inside a link (or a link inside a button) is one thing: keep the outer one.
+    const outer = el.parentElement?.closest(CLICKABLE)
+    if (outer && seen.has(outer)) continue
+    seen.add(el)
+    const h = el as HTMLElement
+    const label = labelOf(h)
+    const role = roleOf(h.tagName, h.getAttribute('type'), h.getAttribute('role'), h.isContentEditable)
+    if (!label && role !== 'searchbox' && role !== 'textbox' && role !== 'combobox') continue
+    const href = h.tagName === 'A' ? (h as HTMLAnchorElement).getAttribute('href') : null
+    h.setAttribute(REF_ATTR, String(ref))
+    out.push({ ref, role, label: label.slice(0, LABEL_MAX), href: href ? href.slice(0, 300) : null, write: isWriteLabel(label) || isWriteControl(h) })
+    ref += 1
+    if (out.length >= ELEMENTS_MAX) break
+  }
+  return out
+}
+
+/** Send buttons without a label of their own (an icon), and submit buttons in a message form. */
+function isWriteControl(el: HTMLElement): boolean {
+  const type = (el.getAttribute('type') ?? '').toLowerCase()
+  if (type === 'submit' && !el.closest('[role="search"], form[role="search"], .search-global-typeahead')) return true
+  if (el.closest('.msg-form, .msg-form__footer, [class*="msg-form"]')) return true
+  return false
+}
+
+function pageText(doc: Document): string {
+  const main = (doc.querySelector('main') ?? doc.body) as HTMLElement
+  let text = dropEchoedLines(clean(main.innerText))
+  const dialog = doc.querySelector<HTMLElement>('[role="dialog"]')
+  if (dialog && dialog.offsetParent !== null) text = `## dialog\n${dropEchoedLines(clean(dialog.innerText))}\n\n## page\n${text}`
+  return text.length > PAGE_TEXT_MAX ? text.slice(0, PAGE_TEXT_MAX) + '\n... [cut]' : text
+}
+
+function pageState(): PageState {
+  const url = location.href
+  const title = document.title
+  const text = pageText(document)
+  return {
+    url,
+    title,
+    kind: pageKindOf(url),
+    text,
+    elements: collectElements(document),
+    checkpoint: isCheckpoint(url, title, text),
+    person: null,
+  }
+}
+
+/** The page once it settled after an action: the address changed or LinkedIn drew something new. */
+async function settle(ms = 900): Promise<void> {
+  await wait(ms)
+  if (document.readyState !== 'complete') await new Promise<void>((r) => window.addEventListener('load', () => r(), { once: true }))
+}
+
+function byRef(ref: number): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`[${REF_ATTR}="${ref}"]`)
+}
+
+async function clickRef(ref: number): Promise<{ page: PageState; note: string | null }> {
+  const el = byRef(ref)
+  if (!el) throw new Error(`There is no element [${ref}] on the page any more; read the page again.`)
+  const label = labelOf(el)
+  if (isWriteLabel(label) || isWriteControl(el)) {
+    throw new Error(`"${label || 'This button'}" writes to someone; Gio does not click it. Use send_connection or send_message, which ask the recruiter first.`)
+  }
+  el.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' })
+  await wait(350)
+  await cursorTo(el)
+  cursorPress()
+  el.focus?.()
+  el.click()
+  await settle()
+  return { page: pageState(), note: `Clicked "${label}"` }
+}
+
+function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+  if (setter) setter.call(el, value)
+  else el.value = value
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+  el.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+/** Types into a contenteditable box (LinkedIn's message form) the way a person would, so its editor notices. */
+function typeIntoEditable(el: HTMLElement, text: string) {
+  el.focus()
+  const sel = window.getSelection()
+  if (sel) {
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    sel.removeAllRanges()
+    sel.addRange(range)
+  }
+  const inserted = document.execCommand && document.execCommand('insertText', false, text)
+  if (!inserted) {
+    el.textContent = text
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }))
+  }
+}
+
+function pressEnter(el: HTMLElement) {
+  for (const type of ['keydown', 'keypress', 'keyup'] as const) {
+    el.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }))
+  }
+  const form = el.closest('form')
+  if (form && typeof form.requestSubmit === 'function') form.requestSubmit()
+}
+
+async function typeRef(ref: number, text: string, submit: boolean): Promise<{ page: PageState; note: string | null }> {
+  const el = byRef(ref)
+  if (!el) throw new Error(`There is no element [${ref}] on the page any more; read the page again.`)
+  const role = roleOf(el.tagName, el.getAttribute('type'), el.getAttribute('role'), el.isContentEditable)
+  const ok = isSearchField({
+    role,
+    type: el.getAttribute('type'),
+    placeholder: el.getAttribute('placeholder'),
+    aria: el.getAttribute('aria-label'),
+    name: el.getAttribute('name'),
+    inSearchForm: !!el.closest('[role="search"], form[role="search"], .search-global-typeahead'),
+  })
+  if (!ok) throw new Error('Gio types only into search boxes. This field is not one.')
+  el.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' })
+  await wait(300)
+  await cursorTo(el)
+  cursorPress()
+  el.focus()
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) setNativeValue(el, text)
+  else if (el.isContentEditable) typeIntoEditable(el, text)
+  else throw new Error('This search box cannot be typed into.')
+  await wait(400)
+  if (submit) pressEnter(el)
+  await settle(submit ? 1500 : 500)
+  return { page: pageState(), note: submit ? `Typed "${text.slice(0, 60)}" and pressed Enter` : `Typed "${text.slice(0, 60)}"` }
+}
+
+async function scrollPage(direction: 'down' | 'up' | 'end' | 'top'): Promise<{ page: PageState; note: string | null }> {
+  const behavior: ScrollBehavior = reducedMotion() ? 'auto' : 'smooth'
+  const before = window.scrollY
+  if (direction === 'end') window.scrollTo({ top: document.documentElement.scrollHeight, behavior })
+  else if (direction === 'top') window.scrollTo({ top: 0, behavior })
+  else window.scrollBy({ top: (direction === 'up' ? -0.8 : 0.8) * window.innerHeight, behavior })
+  await settle(1100)
+  const moved = Math.abs(window.scrollY - before) > 4
+  return { page: pageState(), note: moved ? null : direction === 'up' || direction === 'top' ? 'Already at the top' : 'Already at the end of the page' }
+}
+
+// ---------- sending, with the recruiter's word (phase 2b) ----------
+
+const norm = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
+
+/** A visible control whose text or label matches one of the words, in the top card first. */
+function findControl(words: RegExp, within: ParentNode = document): HTMLElement | null {
+  const all = Array.from(within.querySelectorAll<HTMLElement>('button, a[href], [role="button"], [role="menuitem"]')).filter(visible)
+  const match = (el: HTMLElement) => words.test(norm(el.getAttribute('aria-label'))) || words.test(norm(el.innerText))
+  const main = document.querySelector('main')
+  const top = main?.querySelector('section')
+  const inTop = top ? all.filter((el) => top.contains(el)).find(match) : null
+  return inTop ?? all.find(match) ?? null
+}
+
+function waitFor<T>(find: () => T | null, timeoutMs = 4000, every = 120): Promise<T | null> {
+  return new Promise((resolve) => {
+    const started = Date.now()
+    const tick = () => {
+      const got = find()
+      if (got) return resolve(got)
+      if (Date.now() - started > timeoutMs) return resolve(null)
+      setTimeout(tick, every)
+    }
+    tick()
+  })
+}
+
+const openDialog = () => Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"], .artdeco-modal, .msg-overlay-conversation-bubble, .msg-convo-wrapper')).find(visible) ?? null
+
+async function press(el: HTMLElement) {
+  el.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' })
+  await wait(300)
+  await cursorTo(el)
+  cursorPress()
+  el.click()
+}
+
+/**
+ * The connection request: Connect (or More > Connect), Add a note, the note
+ * typed and checked character for character, Send. Only on a profile page;
+ * answers what happened instead of guessing.
+ */
+async function sendConnection(note: string): Promise<{ note: string }> {
+  if (pageKindOf(location.href) !== 'profile') throw new Error('Gio connects only from a profile page.')
+  const pendingBtn = findControl(/^(pending|pendiente|pendente)$/)
+  if (pendingBtn) return { note: 'pending' }
+  if (findControl(/^(message|mensaje|mensagem)$/) && !findControl(/^(connect|conectar|conectar-se)$/)) {
+    // A first-degree connection has Message where Connect would be.
+    const more = findControl(/^(more|m[aá]s|mais)( actions)?$/)
+    if (!more) return { note: 'connected' }
+  }
+  let connect = findControl(/^(connect|conectar|conectar-se)$/)
+  if (!connect) {
+    const more = findControl(/^(more|m[aá]s|mais)( actions)?$/)
+    if (more) {
+      await press(more)
+      connect = await waitFor(() => findControl(/^(connect|conectar|conectar-se)$/), 2500)
+    }
+  }
+  if (!connect) return { note: 'no_button' }
+  await press(connect)
+  const dialog = await waitFor(openDialog, 4000)
+  if (!dialog) return { note: 'no_button' }
+  // "Add a note" opens the box; a dialog that already shows the box skips it. A box the
+  // dialog holds but hides (the step before "Add a note") doesn't count: typing into it
+  // would reach nobody.
+  const noteBox = (within: ParentNode) => Array.from(within.querySelectorAll<HTMLTextAreaElement>('textarea')).find(visible) ?? null
+  let box = noteBox(dialog)
+  if (!box) {
+    const addNote = findControl(/^(add a note|add note|a[nñ]adir (una )?nota|agregar (una )?nota|adicionar (uma )?nota)$/, dialog)
+    if (!addNote) return { note: 'no_button' }
+    await press(addNote)
+    box = await waitFor(() => noteBox(dialog) ?? (openDialog() ? noteBox(openDialog()!) : null), 3000)
+    if (!box) return { note: 'no_button' }
+  }
+  // LinkedIn's own limit; the box's maxlength only stops typing, never a value set by script.
+  const limit = Number(box.getAttribute('maxlength')) || 200
+  if (note.length > limit) return { note: 'text_mismatch' }
+  await cursorTo(box)
+  box.focus()
+  setNativeValue(box, note)
+  await wait(500)
+  if (box.value !== note) return { note: 'text_mismatch' }
+  const current = openDialog() ?? dialog
+  const send = await waitFor(() => findControl(/^(send|send invitation|send now|enviar|enviar invitaci[oó]n|enviar convite)$/, current), 3000)
+  if (!send) return { note: 'no_button' }
+  if (/without/i.test(norm(send.innerText))) return { note: 'no_button' }
+  await press(send)
+  await settle(1200)
+  return { note: 'sent' }
+}
+
+/**
+ * The message: Message (or InMail), the text typed into the box and checked,
+ * Send. Works where the page has such a button: first-degree connections,
+ * open profiles, Recruiter.
+ */
+async function sendMessage(text: string): Promise<{ note: string }> {
+  const kind = pageKindOf(location.href)
+  if (kind !== 'profile' && kind !== 'recruiter') throw new Error('Gio messages only from a profile page.')
+  const button = findControl(/^(message|send message|inmail|send inmail|mensaje|enviar mensaje|mensagem|enviar mensagem)$/)
+  if (!button) return { note: 'no_button' }
+  await press(button)
+  const form = await waitFor(
+    () => Array.from(document.querySelectorAll<HTMLElement>('[contenteditable="true"][role="textbox"], .msg-form__contenteditable, [role="dialog"] textarea, .msg-form textarea')).find(visible) ?? null,
+    5000,
+  )
+  if (!form) return { note: 'no_button' }
+  await cursorTo(form)
+  if (form instanceof HTMLTextAreaElement) setNativeValue(form, text)
+  else typeIntoEditable(form, text)
+  await wait(600)
+  const typed = form instanceof HTMLTextAreaElement ? form.value : form.innerText
+  if (norm(typed) !== norm(text)) return { note: 'text_mismatch' }
+  const scope = form.closest<HTMLElement>('form, [role="dialog"], .msg-overlay-conversation-bubble, .msg-convo-wrapper, .msg-form') ?? document
+  const send = await waitFor(
+    () =>
+      Array.from(scope.querySelectorAll<HTMLElement>('button')).filter(visible).find((b) => /^(send|enviar)$/.test(norm(b.innerText)) || /^(send|enviar)/.test(norm(b.getAttribute('aria-label'))) || (b.getAttribute('type') === 'submit' && !(b as HTMLButtonElement).disabled)) ?? null,
+    3000,
+  )
+  if (!send) return { note: 'no_button' }
+  await press(send)
+  await settle(1200)
+  return { note: 'sent' }
+}
+
+// ---------- the handler ----------
+
+async function handle(message: Message): Promise<unknown> {
+  switch (message.type) {
+    case 'gio.ping':
+      return { ok: true }
+    case 'gio.readPage':
+      return { ok: true, page: await readPage() }
+    case 'gio.fetchFile':
+      return { ok: true, file: await fetchFile(message.url) }
+    case 'gio.pageState':
+      return { ok: true, page: pageState() }
+    case 'gio.click':
+      return { ok: true, ...(await clickRef(message.ref)) }
+    case 'gio.type':
+      return { ok: true, ...(await typeRef(message.ref, message.text, message.submit)) }
+    case 'gio.scroll':
+      return { ok: true, ...(await scrollPage(message.direction)) }
+    case 'gio.cursor':
+      if (message.op === 'hide') hideCursor()
+      else ensureCursor()
+      return { ok: true }
+    case 'gio.send':
+      return { ok: true, ...(message.action === 'connect' ? await sendConnection(message.text) : await sendMessage(message.text)), page: pageState() }
+    default:
+      return { ok: false, error: 'Unknown message.' }
+  }
+}
+
+if (!window.__gioHelperContent) {
+  window.__gioHelperContent = true
+  window.__gioHelperHandle = handle
+  if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+    chrome.runtime.onMessage.addListener((message: Message, _sender, sendResponse) => {
+      if (!message || typeof message !== 'object' || typeof message.type !== 'string' || !message.type.startsWith('gio.')) return false
+      handle(message)
+        .then((reply) => sendResponse(reply))
+        .catch((err: unknown) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }))
+      return true
+    })
+  }
+}
