@@ -19,6 +19,21 @@ export const PROFILE_SECTIONS = [
   'honors_and_awards',
 ] as const
 
+/**
+ * A "...more" fold inside About or an Experience entry, in LinkedIn's
+ * languages. Only these are opened before a read, and only inside the sections
+ * Gio reads: the "...more" on a post preview in the Activity section opens the
+ * post itself, which once took the page away mid-read (Allan, 2026-12-18).
+ */
+export function isFoldLabel(label: string | null | undefined): boolean {
+  const t = (label ?? '').replace(/\s+/g, ' ').trim()
+  if (!t || t.length > 24) return false
+  return /^[\s\u2026.]*(more|ver m\u00e1s|ver mais|m\u00e1s|mais)$/i.test(t)
+}
+
+/** Under this many characters a read is a page still rendering, not a profile. */
+export const MIN_PAGE_TEXT = 40
+
 export interface PageRead {
   url: string
   title: string

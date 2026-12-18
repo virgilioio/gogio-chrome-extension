@@ -2,7 +2,7 @@
 // worker asks, and fetches a file the page is allowed to fetch (a Save-to-PDF
 // link) so the worker never needs file:// access. It changes nothing on the
 // page except expanding "...more" folds before reading.
-import { PROFILE_SECTIONS, assembleText, clean, dropEchoedLines, type PageRead } from '@/lib/pageText'
+import { MIN_PAGE_TEXT, PROFILE_SECTIONS, assembleText, clean, dropEchoedLines, isFoldLabel, type PageRead } from '@/lib/pageText'
 
 declare global {
   interface Window {
@@ -15,36 +15,51 @@ type Message =
   | { type: 'gio.readPage' }
   | { type: 'gio.fetchFile'; url: string }
 
-function sectionText(doc: Document, id: string): string | null {
+function sectionOf(doc: Document, id: string): HTMLElement | null {
   const anchor = doc.getElementById(id)
   if (!anchor) return null
   // LinkedIn puts the anchor inside its section; a layout that puts it just before is read the same.
   const next = anchor.nextElementSibling
   const section = anchor.closest('section') ?? (next && next.tagName === 'SECTION' ? next : null)
-  if (!section) return null
-  return dropEchoedLines(clean((section as HTMLElement).innerText))
+  return (section as HTMLElement | null) ?? null
 }
 
-/** Opens the "...more" folds inside the profile so the whole text is on the page. */
-function expandFolds(root: ParentNode) {
-  const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('button'))
-    .filter((b) => /(^|\s)(more|ver más|ver mais|más|mais)\s*$/i.test(b.innerText.trim()) && b.offsetParent !== null)
-    .slice(0, 24)
-  for (const b of buttons) {
-    try {
-      b.click()
-    } catch {
-      /* a fold that refuses stays folded */
+function sectionText(doc: Document, id: string): string | null {
+  const section = sectionOf(doc, id)
+  if (!section) return null
+  return dropEchoedLines(clean(section.innerText))
+}
+
+/**
+ * Opens the "...more" folds inside the sections Gio reads (About, Experience,
+ * ...) so the whole text is on the page. Never the top card or the Activity
+ * section: a post preview's "...more" opens the post and leaves the profile.
+ * A button that sits inside a link is a link, left alone.
+ */
+function expandFolds(doc: Document): number {
+  let clicked = 0
+  for (const id of PROFILE_SECTIONS) {
+    const section = sectionOf(doc, id)
+    if (!section) continue
+    const buttons = Array.from(section.querySelectorAll<HTMLButtonElement>('button'))
+      .filter((b) => isFoldLabel(b.innerText) && b.offsetParent !== null && !b.closest('a'))
+      .slice(0, 12)
+    for (const b of buttons) {
+      try {
+        b.click()
+        clicked += 1
+      } catch {
+        /* a fold that refuses stays folded */
+      }
     }
   }
-  return buttons.length
+  return clicked
 }
 
-async function readPage(): Promise<PageRead> {
-  const doc = document
-  const main = doc.querySelector('main') ?? doc.body
-  if (expandFolds(main) > 0) await new Promise((r) => setTimeout(r, 350))
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+function collectText(doc: Document): { text: string; sections: string[] } {
+  const main = doc.querySelector('main') ?? doc.body
   const parts: Array<{ heading: string; text: string | null }> = []
   const sections: string[] = []
   // The top card: the first section of the page, with the name, headline and place.
@@ -72,7 +87,20 @@ async function readPage(): Promise<PageRead> {
     text = assembleText([{ heading: 'page', text: dropEchoedLines(clean((main as HTMLElement).innerText)) }])
     sections.push('page')
   }
-  return { url: location.href, title: doc.title, text, sections }
+  return { text, sections }
+}
+
+async function readPage(): Promise<PageRead> {
+  const doc = document
+  const before = location.href
+  if (expandFolds(doc) > 0) await wait(350)
+  let read = collectText(doc)
+  // LinkedIn still drawing the profile (a fresh tab, a page just navigated to): one more try.
+  if (read.text.length < MIN_PAGE_TEXT || location.href !== before) {
+    await wait(900)
+    read = collectText(doc)
+  }
+  return { url: location.href, title: doc.title, text: read.text, sections: read.sections }
 }
 
 function toBase64(bytes: Uint8Array): string {
