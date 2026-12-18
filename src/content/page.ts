@@ -9,7 +9,7 @@
 // writes to someone; only the send steps, which carry the recruiter's word,
 // reach Connect and Message, and they send only the text they were given.
 import { MIN_PAGE_TEXT, PROFILE_SECTIONS, assembleText, clean, dropEchoedLines, isFoldLabel, type PageRead } from '@/lib/pageText'
-import { BROW_TEXT, ELEMENTS_MAX, sameLabel, LABEL_MAX, PAGE_TEXT_MAX, cutText, elementLabel, gioChangesData, isCheckpoint, isSearchField, isWriteLabel, pageKindOf, roleOf, type PageElement, type PageState } from '@/lib/browser'
+import { BROW_TEXT, ELEMENTS_MAX, isFilterAction, sameLabel, LABEL_MAX, PAGE_TEXT_MAX, cutText, elementLabel, gioChangesData, isCheckpoint, isSearchField, isWriteLabel, pageKindOf, roleOf, type PageElement, type PageState } from '@/lib/browser'
 
 declare global {
   interface Window {
@@ -322,13 +322,17 @@ function visible(el: Element): boolean {
 function labelOf(el: Element): string {
   const h = el as HTMLElement
   const img = h.querySelector<HTMLImageElement>('img[alt]')
+  const field = h.tagName === 'INPUT' || h.tagName === 'TEXTAREA' || h.tagName === 'SELECT'
+  // A filter's checkbox reads as its <label> ("Mexico City"), never its value ("on").
+  const formLabel = field ? ((h as HTMLInputElement).labels?.[0]?.innerText ?? null) : null
+  const type = (h.getAttribute('type') ?? '').toLowerCase()
   return elementLabel({
-    aria: h.getAttribute('aria-label') ?? (h.getAttribute('aria-labelledby') ? labelledBy(h) : null),
-    text: h.tagName === 'INPUT' || h.tagName === 'TEXTAREA' || h.tagName === 'SELECT' ? null : h.innerText,
+    aria: h.getAttribute('aria-label') ?? (h.getAttribute('aria-labelledby') ? labelledBy(h) : null) ?? formLabel,
+    text: field ? null : h.innerText,
     placeholder: h.getAttribute('placeholder'),
     title: h.getAttribute('title'),
     alt: img?.alt ?? null,
-    value: h.tagName === 'INPUT' ? (h as HTMLInputElement).value : null,
+    value: h.tagName === 'INPUT' && type !== 'checkbox' && type !== 'radio' ? (h as HTMLInputElement).value : null,
   })
 }
 
@@ -360,7 +364,7 @@ function collectElements(doc: Document): PageElement[] {
     if (!label && role !== 'searchbox' && role !== 'textbox' && role !== 'combobox') continue
     const href = h.tagName === 'A' ? (h as HTMLAnchorElement).getAttribute('href') : null
     h.setAttribute(REF_ATTR, String(ref))
-    const write = isWriteLabel(label) || isWriteControl(h) || (onGio() && gioChangesData(role, label))
+    const write = isWriteLabel(label, pageKindOf(location.href)) || isWriteControl(h, label) || (onGio() && gioChangesData(role, label))
     out.push({ ref, role, label: cutText(label, LABEL_MAX), href: href ? cutText(href, 300) : null, write })
     ref += 1
     if (out.length >= ELEMENTS_MAX) break
@@ -371,9 +375,12 @@ function collectElements(doc: Document): PageElement[] {
 const onGio = () => pageKindOf(location.href) === 'gio'
 
 /** Send buttons without a label of their own (an icon), and submit buttons in a message form. */
-function isWriteControl(el: HTMLElement): boolean {
+function isWriteControl(el: HTMLElement, label = ''): boolean {
   const type = (el.getAttribute('type') ?? '').toLowerCase()
-  if (type === 'submit' && !el.closest('[role="search"], form[role="search"], .search-global-typeahead')) return true
+  const kind = pageKindOf(location.href)
+  // A filter's own Show results / Apply on a search page submits the filter, not a message.
+  const filterButton = (kind === 'search' || kind === 'recruiter') && isFilterAction(label, true)
+  if (type === 'submit' && !filterButton && !el.closest('[role="search"], form[role="search"], .search-global-typeahead')) return true
   if (el.closest('.msg-form, .msg-form__footer, [class*="msg-form"]')) return true
   return false
 }
@@ -425,7 +432,7 @@ async function clickRef(ref: number, expect?: string | null): Promise<{ page: Pa
   if (!el) throw new Error(`There is no element [${ref}] on the page any more; read the page again.`)
   checkExpected(ref, el, expect)
   const label = labelOf(el)
-  if (isWriteLabel(label) || isWriteControl(el)) {
+  if (isWriteLabel(label, pageKindOf(location.href)) || isWriteControl(el, label)) {
     throw new Error(`"${label || 'This button'}" writes to someone; Gio does not click it. Use send_connection or send_message, which ask the recruiter first.`)
   }
   if (onGio() && gioChangesData(roleOf(el.tagName, el.getAttribute('type'), el.getAttribute('role'), el.isContentEditable), label)) {
@@ -486,9 +493,10 @@ async function typeRef(ref: number, text: string, submit: boolean, expect?: stri
     placeholder: el.getAttribute('placeholder'),
     aria: el.getAttribute('aria-label'),
     name: el.getAttribute('name'),
+    tag: el.tagName,
     inSearchForm: !!el.closest('[role="search"], form[role="search"], .search-global-typeahead'),
   })
-  if (!ok) throw new Error('Gio types only into search boxes. This field is not one.')
+  if (!ok) throw new Error('Gio types only into search boxes and filter fields. This field is not one.')
   el.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' })
   await wait(300)
   await cursorTo(el)

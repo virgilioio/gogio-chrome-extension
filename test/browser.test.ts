@@ -8,6 +8,7 @@ import {
   browserProgress,
   elementLabel,
   isCheckpoint,
+  isFilterAction,
   isSearchField,
   isWriteLabel,
   openableUrl,
@@ -154,4 +155,34 @@ test('a click goes only where Gio read it: the label must still match', () => {
   assert.equal(sameLabel('  show ALL 4 experiences ', 'Show all 4 experiences'), true)
   assert.equal(sameLabel('Skip to aside', 'Khadir Mohammed • 2nd SDR - APAC at Deel'), false)
   assert.equal(sameLabel('Home, new feed updates', 'Ravinder Singh'), false)
+})
+
+test('filters: their own fields take typing, writing fields never do (2026-12-18)', () => {
+  assert.equal(isSearchField({ role: 'textbox', placeholder: 'Add a location', tag: 'INPUT' }), true)
+  assert.equal(isSearchField({ role: 'textbox', placeholder: 'Add a company', tag: 'INPUT' }), true)
+  assert.equal(isSearchField({ role: 'textbox', placeholder: 'Add candidate job titles', tag: 'INPUT' }), true)
+  assert.equal(isSearchField({ role: 'textbox', aria: 'Agregar una ubicación', tag: 'INPUT' }), true)
+  assert.equal(isSearchField({ role: 'textbox', placeholder: 'Enter keywords', tag: 'TEXTAREA' }), true)
+  assert.equal(isSearchField({ role: 'textbox', placeholder: 'Add a location', tag: 'TEXTAREA' }), false)
+  assert.equal(isSearchField({ role: 'textbox', placeholder: 'Add a note', tag: 'INPUT' }), false)
+  assert.equal(isSearchField({ role: 'combobox', aria: 'Write a message' }), false)
+  assert.equal(isSearchField({ role: 'textbox', placeholder: 'Add a comment', tag: 'INPUT' }), false)
+})
+
+test('a filter\'s Show results is no write on a search page; Recruiter\'s own writes are (2026-12-18)', () => {
+  assert.equal(isWriteLabel('Apply current filter to show results', 'search'), false)
+  assert.equal(isWriteLabel('Apply current filter to show results'), true)
+  assert.equal(isWriteLabel('Apply', 'recruiter'), false)
+  assert.equal(isWriteLabel('Apply', 'linkedin'), true)
+  assert.equal(isWriteLabel('Easy Apply', 'search'), true)
+  assert.equal(isWriteLabel('Show results', 'search'), false)
+  for (const label of ['Save search', 'Save to project', 'Add to project', 'Add to pipeline', 'Hide', 'Archive', 'Agregar al proyecto', 'Message', 'Connect']) {
+    assert.equal(isWriteLabel(label, 'recruiter'), true, label)
+  }
+  for (const label of ['Locations', 'Current company', 'Past company', 'Connections', '2nd', 'Open to work', 'Job titles', 'Mexico City']) {
+    assert.equal(isWriteLabel(label, 'search'), false, label)
+  }
+  assert.equal(isFilterAction('Mostrar resultados'), true)
+  assert.equal(isFilterAction('Apply'), false)
+  assert.equal(isFilterAction('Apply', true), true)
 })

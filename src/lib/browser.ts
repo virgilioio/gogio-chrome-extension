@@ -103,17 +103,36 @@ const WRITE_WORDS = [
   'connect', 'message', 'inmail', 'send', 'follow', 'unfollow', 'like', 'celebrate', 'support', 'love', 'insightful', 'funny', 'react',
   'comment', 'reply', 'post', 'share', 'repost', 'endorse', 'recommend', 'accept', 'ignore', 'withdraw', 'invite', 'subscribe', 'report', 'block', 'remove connection', 'pending',
   'add note', 'add a note', 'send without a note', 'send invitation', 'send now', 'apply', 'easy apply', 'save', 'join', 'request',
+  // Recruiter: these change a project, a pipeline or the results for everyone on the seat
+  'add to project', 'add to pipeline', 'add to talent pool', 'hide', 'archive', 'unarchive',
   // Spanish
+  'agregar al proyecto', 'añadir al proyecto', 'ocultar', 'archivar',
   'conectar', 'mensaje', 'enviar', 'seguir', 'dejar de seguir', 'recomendar', 'comentar', 'publicar', 'compartir', 'aceptar', 'ignorar', 'retirar', 'invitar', 'suscribir', 'denunciar', 'bloquear', 'pendiente', 'solicitar', 'guardar', 'unirse',
   // Portuguese
+  'adicionar ao projeto', 'arquivar',
   'conectar-se', 'mensagem', 'enviar', 'seguir', 'deixar de seguir', 'curtir', 'comentar', 'publicar', 'compartilhar', 'aceitar', 'ignorar', 'retirar', 'convidar', 'denunciar', 'bloquear', 'pendente', 'solicitar', 'salvar',
 ]
 
 const WRITE_RE = new RegExp(`(^|[^a-z\\u00e0-\\u00ff])(${WRITE_WORDS.map((w) => w.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')).join('|')})([^a-z\\u00e0-\\u00ff]|$)`, 'i')
 
-export function isWriteLabel(label: string | null | undefined): boolean {
+/**
+ * A filter's own button on a search page: "Show results", "Apply current filter to show
+ * results", "Apply filters". It only changes what the page shows, so on LinkedIn's people
+ * search and in Recruiter it is no write, though it says "apply" (2026-12-18). A bare
+ * "Apply" counts only where asked (a search page), never on a job.
+ */
+export function isFilterAction(label: string | null | undefined, plainApply = false): boolean {
   const t = (label ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
   if (!t) return false
+  if (/\b(show|see|view|ver|mostrar|exibir)\b.*\b(results?|resultados?)\b/.test(t)) return true
+  if (/\b(apply|aplicar)\b.*\b(filters?|filtros?)\b/.test(t)) return true
+  return plainApply && /^(apply|aplicar|done|listo|pronto)$/.test(t)
+}
+
+export function isWriteLabel(label: string | null | undefined, kind?: PageKind): boolean {
+  const t = (label ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
+  if (!t) return false
+  if ((kind === 'search' || kind === 'recruiter') && isFilterAction(t, true)) return false
   // "Show all 24 messages" or "Messaging" is a place to go, not a thing that writes.
   if (/^(show|see|view|ver|mostrar|exibir)\b/.test(t) && !/\b(connect|conectar)\b/.test(t)) return false
   return WRITE_RE.test(t)
@@ -177,15 +196,25 @@ export function elementLabel(parts: { aria?: string | null; text?: string | null
   return t.length > LABEL_MAX ? t.slice(0, LABEL_MAX - 1) + '\u2026' : t
 }
 
-/** Only search boxes take typing: LinkedIn's search, Recruiter's, a filter's search field. */
-export function isSearchField(f: { role: string; type?: string | null; placeholder?: string | null; aria?: string | null; name?: string | null; inSearchForm?: boolean }): boolean {
+/** What a field that writes to someone says about itself: a note, a message, a post, a comment. */
+const WRITING_FIELD = /\b(note|message|messages|inmail|post|comment|reply|subject|write|mensaje|mensagem|nota|comentario|coment[aá]rio|publica|asunto|assunto|escribe|escreva)\b/
+
+/** A filter's own field: "Add a location", "Add a company", "Add candidate job titles", "Enter keywords". */
+const FILTER_FIELD = /\b(add|enter|type|agregar|añadir|introduce|ingresa|adicionar|digite|insira)\b.*\b(locations?|compan(y|ies)|titles?|job titles?|skills?|schools?|industr(y|ies)|keywords?|languages?|ubicaci[oó]n|empresas?|cargos?|habilidad(es)?|escuelas?|sectores?|localiza[cç][aã]o|compet[eê]ncias?|escolas?|idiomas?)\b|\b(location|company|job title|school|industry|skill)s? filter\b/
+
+/** Only search boxes and a filter's own field take typing: LinkedIn's search, Recruiter's, Add a location, Keywords. */
+export function isSearchField(f: { role: string; type?: string | null; placeholder?: string | null; aria?: string | null; name?: string | null; inSearchForm?: boolean; tag?: string | null }): boolean {
+  const words = `${f.placeholder ?? ''} ${f.aria ?? ''} ${f.name ?? ''}`.toLowerCase().replace(/\s+/g, ' ')
+  if (WRITING_FIELD.test(words)) return false
   if (f.role === 'searchbox') return true
   if (f.role === 'combobox') return true
   if (f.role !== 'textbox' && f.role !== 'select') return false
   if ((f.type ?? '').toLowerCase() === 'search') return true
   if (f.inSearchForm) return true
-  const words = `${f.placeholder ?? ''} ${f.aria ?? ''} ${f.name ?? ''}`.toLowerCase()
-  return /search|buscar|pesquisar|keywords|palabras clave|palavras-chave|filter|filtrar/.test(words)
+  if (/search|buscar|pesquisar|keywords|palabras clave|palavras-chave|filter|filtrar/.test(words)) return true
+  // A filter's field, never a long text box (a note or message is a textarea or an editable area).
+  if ((f.tag ?? 'input').toLowerCase() !== 'input') return false
+  return FILTER_FIELD.test(words)
 }
 
 /** The live line under a running browser step. */

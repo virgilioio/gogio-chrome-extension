@@ -72,6 +72,11 @@ export function ListCard({ list, onSaved }: Props) {
         <div className="min-w-0">
           <div className="truncate text-[13px] font-medium">{list.title ?? list.name}</div>
           <div className="text-[12px] text-virgilio-muted">{listCount(list)}</div>
+          {list.source === 'page' && list.filters && (
+            <div className="truncate text-[12px] text-virgilio-muted" data-list-filters>
+              {list.filters}
+            </div>
+          )}
           {list.job && (
             <div className="truncate text-[12px] text-virgilio-muted" data-list-job>
               Linked to <span className="text-virgilio-blue">{list.job.title}</span>

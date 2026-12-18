@@ -45,6 +45,8 @@ export interface ListData {
   places?: string[]
   /** Where the rows came from: a Gio Find search, or a LinkedIn page Gio read. */
   source?: 'find' | 'page'
+  /** For people read off a page: the filters the search ran with ("2nd · Mexico City · Past: Rappi"). */
+  filters?: string | null
 }
 
 export interface Step {
