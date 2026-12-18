@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { askWorker } from '@/lib/messages'
-import { type AgentResponse, type RunView, type ThreadListResponse, type ThreadSummary } from '@/lib/thread'
+import { askWorker, BROWSER_PROGRESS, type BrowserRunResponse } from '@/lib/messages'
+import { isEnded, type AgentResponse, type RunView, type ThreadListResponse, type ThreadSummary } from '@/lib/thread'
 
 export interface ThreadState {
   /** The conversation on screen, or none yet. */
@@ -13,13 +13,16 @@ export interface ThreadState {
   error: string | null
   recent: ThreadSummary[] | null
   recentError: string | null
+  /** What the extension is doing in Gio's working tab right now, under the running step. */
+  progress: { callId: string | null; text: string } | null
 }
 
 // One conversation per panel, whatever page it sits beside. It stays on
 // screen across tabs until you start a new one or open another.
-let state: ThreadState = { thread: null, busy: false, starting: null, error: null, recent: null, recentError: null }
+let state: ThreadState = { thread: null, busy: false, starting: null, error: null, recent: null, recentError: null, progress: null }
 let seq = 0
 let resumed = false
+let listening = false
 const listeners = new Set<() => void>()
 
 function set(patch: Partial<ThreadState>) {
@@ -27,12 +30,43 @@ function set(patch: Partial<ThreadState>) {
   listeners.forEach((l) => l())
 }
 
-/** Keeps calling step while the server says continue, until Gio waits or the turn ends. */
+/** The worker's live line while it works in the tab. */
+function listenToWorker() {
+  if (listening || typeof chrome === 'undefined' || !chrome.runtime?.onMessage) return
+  listening = true
+  chrome.runtime.onMessage.addListener((message: { type?: string; runId?: string; callId?: string | null; text?: string | null }) => {
+    if (!message || message.type !== BROWSER_PROGRESS) return
+    if (state.thread && message.runId === state.thread.id) set({ progress: message.text ? { callId: message.callId ?? null, text: message.text } : null })
+  })
+}
+
+/** The cursor leaves the page once the conversation is over. */
+function settle(run: RunView) {
+  if (isEnded(run.status)) void askWorker({ type: 'browser.idle' })
+}
+
+/**
+ * Keeps calling step while the server says continue, until Gio waits or the
+ * turn ends. Browser steps the server hands back are run in Gio's working
+ * tab and their results sent in; then the loop goes on.
+ */
 async function drive(first: AgentResponse, my: number) {
   let res: AgentResponse = first
-  while (res.continue && my === seq) {
+  for (;;) {
+    if (my !== seq) return
+    const browser = res.run.pending?.kind === 'browser' && res.run.status === 'running' ? res.run.pending : null
+    if (!res.continue && !browser) break
     set({ thread: res.run, busy: true, starting: null, error: null })
-    const next = await askWorker<AgentResponse>({ type: 'agent', action: 'step', body: { run_id: res.run.id } })
+    let next
+    if (browser) {
+      const ran = await askWorker<BrowserRunResponse>({ type: 'browser.run', runId: res.run.id, calls: browser.calls })
+      if (my !== seq) return
+      set({ progress: null })
+      const results = ran.ok ? ran.data.results : browser.calls.map((c) => ({ id: c.id, ok: false, page: null, error: ran.ok ? '' : ran.error, code: 'EXTENSION', note: null }))
+      next = await askWorker<AgentResponse>({ type: 'agent', action: 'step', body: { run_id: res.run.id, browser_results: results } })
+    } else {
+      next = await askWorker<AgentResponse>({ type: 'agent', action: 'step', body: { run_id: res.run.id } })
+    }
     if (my !== seq) return
     if (!next.ok) {
       if (next.code === 'BUSY') {
@@ -41,16 +75,28 @@ async function drive(first: AgentResponse, my: number) {
         const got = await askWorker<AgentResponse>({ type: 'agent', action: 'get', body: { run_id: res.run.id } })
         if (my !== seq) return
         if (got.ok) {
-          res = { run: got.data.run, continue: got.data.run.status === 'running' }
+          res = { run: got.data.run, continue: got.data.run.status === 'running' && !got.data.run.pending }
           continue
         }
       }
-      set({ thread: res.run, busy: false, error: next.error })
+      if (next.code === 'NOT_WAITING' && browser) {
+        // The steps were answered meanwhile (another panel, a message): read where the thread is now.
+        const got = await askWorker<AgentResponse>({ type: 'agent', action: 'get', body: { run_id: res.run.id } })
+        if (my !== seq) return
+        if (got.ok) {
+          res = { run: got.data.run, continue: got.data.run.status === 'running' && !got.data.run.pending }
+          continue
+        }
+      }
+      set({ thread: res.run, busy: false, error: next.error, progress: null })
       return
     }
     res = next.data
   }
-  if (my === seq) set({ thread: res.run, busy: false, starting: null, error: null })
+  if (my === seq) {
+    set({ thread: res.run, busy: false, starting: null, error: null, progress: null })
+    settle(res.run)
+  }
 }
 
 /** A message: starts a conversation or continues the one on screen. */
@@ -61,12 +107,14 @@ export async function sendMessage(text: string, context: Record<string, unknown>
   const continuing = !!current?.id
   const jobIds = jobs.map((j) => j.id)
   if (continuing && current) {
+    if (current.pending?.kind === 'browser') void askWorker({ type: 'browser.stop' })
     // The message shows at once; the server's turn replaces it.
     const n = current.turns.length + 1
     set({
       thread: { ...current, status: 'running', pending: null, turns: [...current.turns, { n, text, jobs, at: new Date().toISOString(), reply: null }] },
       busy: true,
       error: null,
+      progress: null,
     })
     const res = await askWorker<AgentResponse>({ type: 'agent', action: 'message', body: { run_id: current.id, text, context, jobs: jobIds } })
     if (my !== seq) return
@@ -86,7 +134,7 @@ export async function sendMessage(text: string, context: Record<string, unknown>
 }
 
 async function startThread(text: string, context: Record<string, unknown>, jobs: Array<{ id: string; title: string; job_code: string | null }>, my: number) {
-  set({ thread: null, starting: { text, jobs }, busy: true, error: null })
+  set({ thread: null, starting: { text, jobs }, busy: true, error: null, progress: null })
   const res = await askWorker<AgentResponse>({ type: 'agent', action: 'start', body: { message: text, context, jobs: jobs.map((j) => j.id) } })
   if (my !== seq) return
   if (!res.ok) {
@@ -117,7 +165,7 @@ async function startThread(text: string, context: Record<string, unknown>, jobs:
 /** Yes or No to the question Gio is waiting on. */
 export async function answerQuestion(yes: boolean, text: string | null) {
   const run = state.thread
-  if (!run || !run.pending || state.busy) return
+  if (!run || !run.pending || run.pending.kind !== 'ask' || state.busy) return
   const my = ++seq
   const pending = run.pending
   set({
@@ -134,14 +182,36 @@ export async function answerQuestion(yes: boolean, text: string | null) {
   await drive(res.data, my)
 }
 
+/** Send (with the text as you left it) or Skip on the draft card. */
+export async function answerSend(send: boolean, text: string | null) {
+  const run = state.thread
+  if (!run || !run.pending || run.pending.kind !== 'send' || state.busy) return
+  const my = ++seq
+  const pending = run.pending
+  set({
+    thread: { ...run, status: 'running', pending: null, steps: run.steps.map((s) => (s.id === pending.id ? { ...s, state: send ? 'running' : 'answered', detail: send ? 'Sending' : 'Skipped' } : s)) },
+    busy: true,
+    error: null,
+  })
+  const res = await askWorker<AgentResponse>({ type: 'agent', action: 'step', body: { run_id: run.id, answer: { id: pending.id, yes: send, text: send ? text : null } } })
+  if (my !== seq) return
+  if (!res.ok) {
+    set({ thread: run, busy: false, error: res.error })
+    return
+  }
+  await drive(res.data, my)
+}
+
 export async function stopThread() {
   const run = state.thread
   if (!run?.id) return
   const my = ++seq
-  set({ thread: { ...run, status: 'stopped', pending: null }, busy: true })
+  void askWorker({ type: 'browser.stop' })
+  set({ thread: { ...run, status: 'stopped', pending: null }, busy: true, progress: null })
   const res = await askWorker<AgentResponse>({ type: 'agent', action: 'stop', body: { run_id: run.id } })
   if (my !== seq) return
   set({ thread: res.ok ? res.data.run : { ...run, status: 'stopped', pending: null }, busy: false })
+  void askWorker({ type: 'browser.idle' })
 }
 
 /** Carries on after a lost call (Retry). */
@@ -150,13 +220,13 @@ export async function retryThread() {
   if (!run?.id) return
   const my = ++seq
   set({ busy: true, error: null })
-  const res = await askWorker<AgentResponse>({ type: 'agent', action: run.status === 'running' ? 'step' : 'get', body: { run_id: run.id } })
+  const res = await askWorker<AgentResponse>({ type: 'agent', action: run.status === 'running' && run.pending?.kind !== 'browser' ? 'step' : 'get', body: { run_id: run.id } })
   if (my !== seq) return
   if (!res.ok) {
     set({ busy: false, error: res.error })
     return
   }
-  await drive(res.data, my)
+  await drive({ run: res.data.run, continue: res.data.continue || (res.data.run.status === 'running' && !res.data.run.pending) }, my)
 }
 
 /** Tells Gio something the panel did on its own (a list saved), for the next turn. */
@@ -173,21 +243,24 @@ export function patchThread(fn: (run: RunView) => RunView) {
 
 export function newThread() {
   seq++
-  set({ thread: null, busy: false, starting: null, error: null })
+  if (state.thread && !isEnded(state.thread.status)) void askWorker({ type: 'browser.stop' })
+  void askWorker({ type: 'browser.idle' })
+  set({ thread: null, busy: false, starting: null, error: null, progress: null })
 }
 
 /** Opens a conversation from the recent list. */
 export async function openThread(id: string) {
   const my = ++seq
-  set({ busy: true, error: null, starting: null })
+  set({ busy: true, error: null, starting: null, progress: null })
   const res = await askWorker<AgentResponse>({ type: 'agent', action: 'get', body: { run_id: id } })
   if (my !== seq) return
   if (!res.ok) {
     set({ busy: false, error: res.error })
     return
   }
-  if (res.data.run.status === 'running') await drive({ run: res.data.run, continue: true }, my)
-  else set({ thread: res.data.run, busy: false })
+  const run = res.data.run
+  if (run.status === 'running') await drive({ run, continue: !run.pending }, my)
+  else set({ thread: run, busy: false })
 }
 
 export async function loadRecent() {
@@ -215,11 +288,12 @@ export function useThread() {
   useEffect(() => {
     const l = () => bump((n) => n + 1)
     listeners.add(l)
+    listenToWorker()
     void resumeLatest()
     return () => {
       listeners.delete(l)
     }
   }, [])
   const send = useCallback(sendMessage, [])
-  return { state, send, answer: answerQuestion, stop: stopThread, retry: retryThread, note: noteToThread, patch: patchThread, fresh: newThread, open: openThread, loadRecent }
+  return { state, send, answer: answerQuestion, answerSend, stop: stopThread, retry: retryThread, note: noteToThread, patch: patchThread, fresh: newThread, open: openThread, loadRecent }
 }

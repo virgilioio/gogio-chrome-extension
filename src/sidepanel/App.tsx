@@ -6,13 +6,14 @@ import { pageKind, useActivePage } from './useActivePage'
 import { AccountMenu } from './AccountMenu'
 import type { SignedIn } from '@/lib/messages'
 import type { CandidateView, LinkedinPerson } from '@/lib/api'
-import { pageContext, suggestions, type TurnJob } from '@/lib/thread'
+import { pageContext, pendingNeedsYou, suggestions, type TurnJob } from '@/lib/thread'
 import { useProfile } from './profile/useProfile'
 import { useThread } from './thread/useThread'
 import { ContextStrip } from './thread/ContextStrip'
 import { Conversation } from './thread/Conversation'
 import { Composer } from './thread/Composer'
 import { RecentMenu } from './thread/RecentMenu'
+import { WorkTabLine } from './thread/WorkTabLine'
 
 const FIT_POLL_MS = 6000
 const FIT_POLL_LIMIT_MS = 5 * 60_000
@@ -91,7 +92,7 @@ interface ChatProps {
 function Chat({ me, onSignOut, tabId, url, title }: ChatProps) {
   const onProfile = pageKind(url) === 'linkedin_profile'
   const { key, entry, reread, setCandidate, refreshCandidate } = useProfile(tabId, onProfile ? url : null)
-  const { state, send, answer, stop, retry, note, fresh, open, loadRecent } = useThread()
+  const { state, send, answer, answerSend, stop, retry, note, fresh, open, loadRecent } = useThread()
   const [stripOpen, setStripOpen] = useState(false)
 
   const read = entry?.read ?? null
@@ -150,13 +151,16 @@ function Chat({ me, onSignOut, tabId, url, title }: ChatProps) {
           error={state.error}
           empty={<EmptyThread />}
           onAnswer={(yes, text) => void answer(yes, text)}
+          onSend={(send, text) => void answerSend(send, text)}
           onRetry={() => void retry()}
           onListSaved={onListSaved}
+          progress={state.progress}
         />
       </div>
+      <WorkTabLine activeTabId={tabId} working={working} />
       <Composer
         working={working}
-        placeholder={thread?.pending && thread.status === 'waiting' ? 'Answer, or say something else…' : onProfile && first ? `Ask Gio about ${first}, or @ a job…` : 'Ask Gio, or @ a job…'}
+        placeholder={pendingNeedsYou(thread?.pending) && thread?.status === 'waiting' ? 'Answer, or say something else…' : onProfile && first ? `Ask Gio about ${first}, or @ a job…` : 'Ask Gio, or @ a job…'}
         suggestions={thread || state.starting ? [] : chips}
         onSend={onSend}
         onStop={() => void stop()}

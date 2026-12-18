@@ -10,11 +10,14 @@ import {
   pageContext,
   pageLine,
   pageNowKind,
+  pendingNeedsYou,
   placesText,
   rowLine,
   savedText,
   saveLabel,
   searchWords,
+  sendCardWords,
+  sendCounter,
   stepsOfTurn,
   stripChip,
   suggestions,
@@ -98,9 +101,11 @@ test('steps group by turn and the folded line counts the work', () => {
 })
 
 test('yes labels and when', () => {
-  assert.equal(yesLabel({ id: 'q', question: '', detail: null, permission: 'credits', count: 3 }), 'Yes, spend 3 credits')
-  assert.equal(yesLabel({ id: 'q', question: '', detail: null, permission: 'add', count: 4 }), 'Yes, add 4 more')
-  assert.equal(yesLabel({ id: 'q', question: '', detail: null, permission: 'none', count: null }), 'Yes')
+  assert.equal(yesLabel({ kind: 'ask', id: 'q', question: '', detail: null, permission: 'credits', count: 3 }), 'Yes, spend 3 credits')
+  assert.equal(yesLabel({ kind: 'ask', id: 'q', question: '', detail: null, permission: 'add', count: 4 }), 'Yes, add 4 more')
+  assert.equal(yesLabel({ kind: 'ask', id: 'q', question: '', detail: null, permission: 'none', count: null }), 'Yes')
+  assert.equal(yesLabel({ kind: 'ask', id: 'q', question: '', detail: null, permission: 'send', count: 7 }), 'Yes, send 7 without asking')
+  assert.equal(yesLabel({ kind: 'ask', id: 'q', question: '', detail: null, permission: 'send', count: 1 }), 'Yes, send it')
   const now = new Date('2026-12-18T20:00:00')
   assert.equal(whenText('2026-12-18T19:58:30', now), '2m ago')
   assert.equal(whenText('2026-12-18T17:00:00', now), '3h ago')
@@ -156,4 +161,18 @@ test('tags are split out of the text, longest title first, at word starts only',
   assert.deepEqual(tagSegments('mail@Senior Android', tags), [{ text: 'mail@Senior Android', tag: false }])
   assert.deepEqual(tagSegments('plain', []), [{ text: 'plain', tag: false }])
   assert.deepEqual(tagSegments('', tags), [])
+})
+
+test('the send card: words, counter and who needs you', () => {
+  const connect = { kind: 'send' as const, id: 's1', action: 'connect' as const, person_name: 'Priya Raman', linkedin_url: 'https://www.linkedin.com/in/priya', text: 'Hi Priya', max: 200 }
+  assert.deepEqual(sendCardWords(connect), { title: 'Connection request to Priya Raman', button: 'Send request', hint: 'LinkedIn allows 200 characters in a note.', placeholder: 'Your note' })
+  const message = { ...connect, action: 'message' as const, person_name: null, max: 1900 }
+  assert.equal(sendCardWords(message).title, 'Message to this person')
+  assert.equal(sendCardWords(message).button, 'Send message')
+  assert.deepEqual(sendCounter('Hi Priya', 200), { text: '8 / 200', over: false })
+  assert.deepEqual(sendCounter('x'.repeat(201), 200), { text: '201 / 200', over: true })
+  assert.equal(pendingNeedsYou(connect), true)
+  assert.equal(pendingNeedsYou({ kind: 'ask', id: 'q', question: 'Spend?', detail: null, permission: 'credits', count: 1 }), true)
+  assert.equal(pendingNeedsYou({ kind: 'browser', calls: [] }), false)
+  assert.equal(pendingNeedsYou(null), false)
 })

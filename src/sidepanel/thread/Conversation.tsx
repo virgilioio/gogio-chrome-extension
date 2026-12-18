@@ -2,19 +2,21 @@ import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/ui/Button'
 import { GioGlyph } from '@/ui/GioGlyph'
 import { Markdown } from '@/ui/Markdown'
-import { Check, ChevronDown } from '@/ui/icons'
-import { isEnded, stepsOfTurn, tagSegments, workingLine, yesLabel, type AgentQuestion, type RunView, type Step, type Turn } from '@/lib/thread'
+import { Check, ChevronDown, MousePointer, Send } from '@/ui/icons'
+import { isEnded, sendCardWords, sendCounter, stepsOfTurn, tagSegments, workingLine, yesLabel, type AgentQuestion, type PendingSend, type RunView, type Step, type Turn } from '@/lib/thread'
 import { ListCard } from './ListCard'
 
 function Glyph({ step }: { step: Step }) {
+  if (step.state === 'running' && step.kind === 'browser') return <MousePointer className="h-3 w-3 text-virgilio-purple" />
   if (step.state === 'running') return <span className="gio-spinner !h-3 !w-3 !border-[1.5px] text-virgilio-purple" aria-hidden="true" />
   if (step.state === 'failed') return <span className="block h-3 w-3 rounded-full border-[1.5px] border-danger" aria-hidden="true" />
   if (step.state === 'waiting') return <span className="block h-3 w-3 rounded-full border-[1.5px] border-virgilio-purple" aria-hidden="true" />
+  if (step.kind === 'send') return <Send className="h-3 w-3 text-[#1F7A4D]" />
   return <Check className="h-3 w-3 text-[#1F7A4D]" />
 }
 
 /** "Working · 4 steps" that opens to the list; folded once the turn ends. */
-function StepsGroup({ steps, running }: { steps: Step[]; running: boolean }) {
+function StepsGroup({ steps, running, progress }: { steps: Step[]; running: boolean; progress: { callId: string | null; text: string } | null }) {
   const [open, setOpen] = useState(false)
   const shown = steps.filter((s) => s.kind !== 'list' && s.kind !== 'note')
   if (!shown.length && !running) return null
@@ -34,7 +36,11 @@ function StepsGroup({ steps, running }: { steps: Step[]; running: boolean }) {
               </span>
               <span className="min-w-0 flex-1">
                 <span className={`block ${s.state === 'failed' ? 'text-danger' : ''}`}>{s.kind === 'ask' && s.state === 'waiting' ? 'Asking you' : s.label}</span>
-                {s.detail && !(s.kind === 'ask' && s.state === 'waiting') && <span className="block truncate text-virgilio-muted">{s.detail}</span>}
+                {progress && s.kind === 'browser' && s.state === 'running' && (progress.callId === s.id || !progress.callId) ? (
+                  <span className="block truncate text-virgilio-muted" data-progress>{progress.text}</span>
+                ) : (
+                  s.detail && !(s.kind === 'ask' && s.state === 'waiting') && <span className="block truncate text-virgilio-muted">{s.detail}</span>
+                )}
               </span>
             </li>
           ))}
@@ -63,6 +69,46 @@ function Question({ q, busy, onAnswer }: { q: AgentQuestion; busy: boolean; onAn
         </Button>
         <Button variant="secondary" className="h-8 px-3 text-[12px]" disabled={busy} onClick={() => onAnswer(false, text.trim() || null)}>
           No
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * The draft waiting for your word: the note or message as Gio wrote it, yours
+ * to edit, with LinkedIn's limit; Send sends exactly what the box holds, Skip
+ * sends nothing and closes the matter for this person.
+ */
+function SendCard({ p, busy, onAnswer }: { p: PendingSend; busy: boolean; onAnswer: (send: boolean, text: string | null) => void }) {
+  const [text, setText] = useState(p.text)
+  const words = sendCardWords(p)
+  const counter = sendCounter(text, p.max)
+  const empty = !text.trim()
+  return (
+    <div className="gio-arrive rounded-xl border border-virgilio-purple/40 bg-white p-3" role="group" aria-label={words.title} data-send-card>
+      <div className="flex items-center gap-2 text-[13px] font-medium leading-[18px]">
+        <Send className="h-3.5 w-3.5 shrink-0 text-virgilio-purple" />
+        <span className="min-w-0 truncate">{words.title}</span>
+      </div>
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        aria-label={words.placeholder}
+        placeholder={words.placeholder}
+        rows={Math.min(8, Math.max(3, text.split('\n').length + 1))}
+        className="mt-2 w-full resize-none rounded-lg border border-virgilio-border bg-white px-2.5 py-2 text-[13px] leading-[19px] text-virgilio-text placeholder:text-[#8A8F9E] focus:border-[var(--input-border-focus)] focus:shadow-[var(--input-ring)] focus:outline-none"
+      />
+      <div className="mt-1 flex items-center justify-between gap-2 text-[11px] leading-[16px] text-virgilio-muted">
+        <span className="min-w-0 truncate">{words.hint}</span>
+        <span className={`shrink-0 tabular-nums ${counter.over ? 'font-semibold text-danger' : ''}`} data-counter>{counter.text}</span>
+      </div>
+      <div className="mt-2 flex gap-2">
+        <Button className="h-8 flex-1 px-3 text-[12px]" disabled={busy || empty || counter.over} onClick={() => onAnswer(true, text)} data-send-yes>
+          {words.button}
+        </Button>
+        <Button variant="secondary" className="h-8 px-3 text-[12px]" disabled={busy} onClick={() => onAnswer(false, null)} data-send-skip>
+          Skip
         </Button>
       </div>
     </div>
@@ -98,11 +144,13 @@ interface TurnProps {
   busy: boolean
   error: string | null
   onAnswer: (yes: boolean, text: string | null) => void
+  onSend: (send: boolean, text: string | null) => void
   onRetry: () => void
   onListSaved: (note: string) => void
+  progress: { callId: string | null; text: string } | null
 }
 
-function TurnView({ run, turn, last, busy, error, onAnswer, onRetry, onListSaved }: TurnProps) {
+function TurnView({ run, turn, last, busy, error, onAnswer, onSend, onRetry, onListSaved, progress }: TurnProps) {
   const steps = stepsOfTurn(run.steps, turn.n)
   const running = last && run.status === 'running' && !error
   const lists = steps.filter((s) => s.kind === 'list' && s.data)
@@ -114,11 +162,12 @@ function TurnView({ run, turn, last, busy, error, onAnswer, onRetry, onListSaved
           <GioGlyph size={14} />
         </span>
         <div className="min-w-0 flex-1 space-y-2.5">
-          <StepsGroup steps={steps} running={running} />
+          <StepsGroup steps={steps} running={running} progress={last ? progress : null} />
           {lists.map((s) => (
             <ListCard key={s.id} list={s.data!} onSaved={onListSaved} />
           ))}
-          {last && run.status === 'waiting' && run.pending && !error && <Question q={run.pending} busy={busy} onAnswer={onAnswer} />}
+          {last && run.status === 'waiting' && run.pending?.kind === 'ask' && !error && <Question q={run.pending} busy={busy} onAnswer={onAnswer} />}
+          {last && run.status === 'waiting' && run.pending?.kind === 'send' && !error && <SendCard key={run.pending.id} p={run.pending} busy={busy} onAnswer={onSend} />}
           {turn.reply && <Markdown source={turn.reply} />}
           {last && error && (
             <div className="flex items-center gap-2 text-[13px]">
@@ -144,12 +193,14 @@ interface Props {
   error: string | null
   empty: JSX.Element
   onAnswer: (yes: boolean, text: string | null) => void
+  onSend: (send: boolean, text: string | null) => void
   onRetry: () => void
   onListSaved: (note: string) => void
+  progress: { callId: string | null; text: string } | null
 }
 
 /** The thread: your messages on the right, Gio's work and replies on the left, scrolled to the latest. */
-export function Conversation({ run, starting, busy, error, empty, onAnswer, onRetry, onListSaved }: Props) {
+export function Conversation({ run, starting, busy, error, empty, onAnswer, onSend, onRetry, onListSaved, progress }: Props) {
   const endRef = useRef<HTMLDivElement>(null)
   const count = (run?.turns.length ?? 0) + (run?.steps.length ?? 0) + (run?.pending ? 1 : 0) + (starting ? 1 : 0)
   const lastReply = run?.turns[run.turns.length - 1]?.reply ?? null
@@ -170,8 +221,10 @@ export function Conversation({ run, starting, busy, error, empty, onAnswer, onRe
           busy={busy}
           error={error}
           onAnswer={onAnswer}
+          onSend={onSend}
           onRetry={onRetry}
           onListSaved={onListSaved}
+          progress={progress}
         />
       ))}
       {starting && (

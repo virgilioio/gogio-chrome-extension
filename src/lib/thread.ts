@@ -3,10 +3,12 @@
 // the thread; the panel shows its turns and steps, answers its questions,
 // saves its lists and reads its replies.
 import type { CandidateView, JobLine, JobOption, LinkedinPerson } from './api.ts'
+import type { BrowserCall } from './browser.ts'
 import { pageKind, type PageKind } from './pageKind.ts'
 
 export type RunStatus = 'running' | 'waiting' | 'done' | 'stopped' | 'failed'
-export type StepKind = 'tool' | 'note' | 'ask' | 'report' | 'list'
+/** browser: a step the extension runs in Gio's working tab; send: a connection request or message. */
+export type StepKind = 'tool' | 'note' | 'ask' | 'report' | 'list' | 'browser' | 'send'
 export type StepState = 'running' | 'done' | 'failed' | 'waiting' | 'answered'
 
 export interface ListRow {
@@ -69,12 +71,33 @@ export interface Turn {
 }
 
 export interface AgentQuestion {
+  kind: 'ask'
   id: string
   question: string
   detail: string | null
-  permission: 'add' | 'credits' | 'none'
+  permission: 'add' | 'credits' | 'send' | 'none'
   count: number | null
 }
+
+/** Browser steps the extension has to run in Gio's working tab, then answer through `step`. */
+export interface PendingBrowser {
+  kind: 'browser'
+  calls: BrowserCall[]
+}
+
+/** A connection request or message waiting for your word: the card with the draft. */
+export interface PendingSend {
+  kind: 'send'
+  id: string
+  action: 'connect' | 'message'
+  person_name: string | null
+  linkedin_url: string | null
+  text: string
+  /** LinkedIn's limit for this kind of text (200 for a connection note). */
+  max: number
+}
+
+export type PendingView = AgentQuestion | PendingBrowser | PendingSend
 
 export interface RunView {
   id: string
@@ -83,10 +106,10 @@ export interface RunView {
   status: RunStatus
   turns: Turn[]
   steps: Step[]
-  pending: AgentQuestion | null
+  pending: PendingView | null
   report: string | null
   error: string | null
-  usage: { turns: number; tokens: number; adds: number; lookups: number }
+  usage: { turns: number; tokens: number; adds: number; lookups: number; opens?: number; connects?: number; messages?: number }
   created_at: string
   updated_at: string | null
   finished_at: string | null
@@ -317,7 +340,30 @@ export function turnFooter(run: RunView, turn: Turn): string | null {
 export function yesLabel(q: AgentQuestion): string {
   if (q.permission === 'credits') return q.count && q.count > 1 ? `Yes, spend ${q.count} credits` : 'Yes, spend credits'
   if (q.permission === 'add') return q.count && q.count > 1 ? `Yes, add ${q.count} more` : 'Yes'
+  if (q.permission === 'send') return q.count && q.count > 1 ? `Yes, send ${q.count} without asking` : 'Yes, send it'
   return 'Yes'
+}
+
+// ---------- sending, with your word ----------
+
+/** The words on the card that waits for your Send: title, button and the hint under the box. */
+export function sendCardWords(p: PendingSend): { title: string; button: string; hint: string; placeholder: string } {
+  const who = p.person_name ?? 'this person'
+  if (p.action === 'connect') {
+    return { title: `Connection request to ${who}`, button: 'Send request', hint: `LinkedIn allows ${p.max} characters in a note.`, placeholder: 'Your note' }
+  }
+  return { title: `Message to ${who}`, button: 'Send message', hint: 'Sent from your LinkedIn, as you.', placeholder: 'Your message' }
+}
+
+/** "184 / 200", red when over. */
+export function sendCounter(text: string, max: number): { text: string; over: boolean } {
+  const n = text.replace(/\r/g, '').length
+  return { text: `${n} / ${max}`, over: n > max }
+}
+
+/** The pending thing is one the recruiter answers (a question or a draft), not one the extension runs. */
+export function pendingNeedsYou(p: PendingView | null | undefined): p is AgentQuestion | PendingSend {
+  return !!p && (p.kind === 'ask' || p.kind === 'send')
 }
 
 /** "2h ago", "Yesterday", "Dec 16" for the recent list. */
