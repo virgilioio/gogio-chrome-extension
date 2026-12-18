@@ -30,6 +30,7 @@ import {
   type ListData,
   type Step,
   answerWord,
+  planOf,
 } from '../src/lib/thread.ts'
 import type { CandidateView } from '../src/lib/api.ts'
 
@@ -97,8 +98,12 @@ test('steps group by turn and the folded line counts the work', () => {
   ]
   assert.deepEqual(stepsOfTurn(steps, 1).map((s) => s.id), ['s1', 's2'])
   assert.equal(workingLine(stepsOfTurn(steps, 1), false), '1 step')
-  assert.equal(workingLine(stepsOfTurn(steps, 2), true), 'Working \u00b7 1 step')
+  assert.equal(workingLine(stepsOfTurn(steps, 2), true), 'c \u00b7 1 step')
+  assert.equal(workingLine(stepsOfTurn(steps, 2), true, 'Opening the page\u2026'), 'Opening the page\u2026 \u00b7 1 step')
   assert.equal(workingLine([], true), 'Working')
+  const withPlan: Step[] = [...steps, { id: 'p', kind: 'plan', label: 'Search LinkedIn, open the best ten, list them.', detail: null, state: 'done', at: 't', turn: 2 }]
+  assert.equal(planOf(withPlan), 'Search LinkedIn, open the best ten, list them.')
+  assert.equal(workingLine(stepsOfTurn(withPlan, 2), false), '1 step')
 })
 
 test('yes labels and when', () => {

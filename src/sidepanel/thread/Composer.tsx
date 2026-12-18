@@ -6,7 +6,7 @@ import { COMPOSE_EVENT, filterJobs, insertTag, sendText, tagQuery, tagSegments, 
 import { useJobs } from '../profile/AddToJob'
 
 const MAX_ROWS = 6
-const LINE = 20
+const LINE = 22
 
 interface Props {
   working: boolean
@@ -201,7 +201,7 @@ export function Composer({ working, disabled, placeholder, suggestions, onSend, 
               key={s}
               type="button"
               disabled={disabled}
-              className="gio-pressable rounded-full border border-virgilio-border bg-white px-2.5 py-1 text-left text-[12px] hover:bg-[#F4F3EF] disabled:opacity-50"
+              className="gio-pressable rounded-full border border-virgilio-border bg-white px-3 py-1.5 text-left text-[13px] hover:bg-[#F4F3EF] disabled:opacity-50"
               onClick={() => fill(s)}
             >
               {s}
@@ -307,7 +307,7 @@ export function Composer({ working, disabled, placeholder, suggestions, onSend, 
               ref={mirrorRef}
               aria-hidden="true"
               data-mirror
-              className={`pointer-events-none absolute inset-x-0 top-0 min-h-[32px] whitespace-pre-wrap break-words px-1.5 py-[6px] text-[13px] leading-[20px] ${disabled ? 'text-virgilio-muted' : 'text-virgilio-text'}`}
+              className={`pointer-events-none absolute inset-x-0 top-0 min-h-[34px] whitespace-pre-wrap break-words px-1.5 py-[6px] text-[15px] leading-[22px] ${disabled ? 'text-virgilio-muted' : 'text-virgilio-text'}`}
             >
               {segments.map((seg, i) =>
                 seg.tag ? (
@@ -334,7 +334,7 @@ export function Composer({ working, disabled, placeholder, suggestions, onSend, 
               onClick={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
               onKeyDown={onKey}
               onScroll={syncScroll}
-              className="relative block min-h-[32px] w-full resize-none bg-transparent px-1.5 py-[6px] text-[13px] leading-[20px] text-transparent caret-virgilio-text placeholder:text-[#8A8F9E] focus:outline-none"
+              className="relative block min-h-[34px] w-full resize-none bg-transparent px-1.5 py-[6px] text-[15px] leading-[22px] text-transparent caret-virgilio-text placeholder:text-[#8A8F9E] focus:outline-none"
             />
           </div>
 

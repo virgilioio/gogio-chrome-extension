@@ -147,6 +147,11 @@ async function currentTabId(runId: string, deps: BrowserDeps): Promise<number> {
   return tabId
 }
 
+/** What the server read [ref] as when Gio chose it; the page refuses the step if it now names something else. */
+function expectOf(call: BrowserCall): string | null {
+  return typeof call.input.expect === 'string' && call.input.expect ? call.input.expect : null
+}
+
 function needReply<T>(reply: ContentReply<T> | null): asserts reply is { ok: true } & T {
   if (!reply) throw new StepError('Gio could not reach its tab. It may have been closed; open the page again.', 'TAB_GONE')
   if (!reply.ok) throw new StepError(reply.error, 'STEP_FAILED')
@@ -202,9 +207,9 @@ async function runOne(runId: string, call: BrowserCall, deps: BrowserDeps): Prom
       const tabId = await currentTabId(runId, deps)
       const message =
         call.name === 'click'
-          ? { type: 'gio.click', ref: Number(call.input.ref) }
+          ? { type: 'gio.click', ref: Number(call.input.ref), expect: expectOf(call) }
           : call.name === 'type_text'
-            ? { type: 'gio.type', ref: Number(call.input.ref), text: String(call.input.text ?? ''), submit: call.input.submit === true }
+            ? { type: 'gio.type', ref: Number(call.input.ref), text: String(call.input.text ?? ''), submit: call.input.submit === true, expect: expectOf(call) }
             : { type: 'gio.scroll', direction: typeof call.input.direction === 'string' ? call.input.direction : 'down' }
       const reply = await deps.askTab<{ page: PageState; note: string | null }>(tabId, message)
       needReply(reply)

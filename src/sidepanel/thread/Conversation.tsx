@@ -3,7 +3,7 @@ import { Button } from '@/ui/Button'
 import { GioGlyph } from '@/ui/GioGlyph'
 import { Markdown } from '@/ui/Markdown'
 import { Check, ChevronDown, MousePointer, Send } from '@/ui/icons'
-import { COMPOSE_EVENT, isEnded, sendCardWords, sendCounter, stepsOfTurn, tagSegments, workingLine, yesLabel, type AgentQuestion, type PendingSend, type RunView, type Step, type Turn } from '@/lib/thread'
+import { COMPOSE_EVENT, foldedSteps, isEnded, planOf, sendCardWords, sendCounter, stepsOfTurn, tagSegments, workingLine, yesLabel, type AgentQuestion, type PendingSend, type RunView, type Step, type Turn } from '@/lib/thread'
 import { ListCard } from './ListCard'
 
 function Glyph({ step }: { step: Step }) {
@@ -15,17 +15,21 @@ function Glyph({ step }: { step: Step }) {
   return <Check className="h-3 w-3 text-[#1F7A4D]" />
 }
 
-/** "Working · 4 steps" that opens to the list; folded once the turn ends. */
+/**
+ * The steps, folded by default (Allan, 2026-12-18): one line with what Gio is doing right
+ * now and the count; a tap opens the list.
+ */
 function StepsGroup({ steps, running, progress }: { steps: Step[]; running: boolean; progress: { callId: string | null; text: string } | null }) {
   const [open, setOpen] = useState(false)
-  const shown = steps.filter((s) => s.kind !== 'list' && s.kind !== 'note')
+  const shown = foldedSteps(steps)
   if (!shown.length && !running) return null
-  const expanded = open || running
+  const expanded = open
   return (
-    <div className="text-[12px]" data-steps>
-      <button type="button" className="flex items-center gap-1.5 text-virgilio-muted hover:text-virgilio-text" aria-expanded={expanded} onClick={() => setOpen((o) => !o)}>
+    <div className="text-[13px]" data-steps>
+      <button type="button" className="flex max-w-full items-center gap-1.5 text-left text-virgilio-muted hover:text-virgilio-text" aria-expanded={expanded} onClick={() => setOpen((o) => !o)}>
         {running ? <span className="gio-spinner !h-3 !w-3 !border-[1.5px]" aria-hidden="true" /> : <ChevronDown className={`h-3.5 w-3.5 transition-transform duration-hover ease-out ${expanded ? 'rotate-180' : ''}`} />}
-        <span>{workingLine(steps, running)}</span>
+        <span className="min-w-0 truncate" data-working-line>{workingLine(steps, running, running ? (progress?.text ?? null) : null)}</span>
+        {running && <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition-transform duration-hover ease-out ${expanded ? 'rotate-180' : ''}`} />}
       </button>
       {expanded && shown.length > 0 && (
         <ol className="mt-1.5 space-y-1 pl-0.5" aria-live="polite">
@@ -60,8 +64,8 @@ function Choice({ q, busy, onAnswer }: { q: AgentQuestion; busy: boolean; onAnsw
   return (
     <div className="gio-arrive rounded-xl border border-virgilio-purple/40 bg-white p-1.5" role="group" aria-label="Gio asks" data-choice>
       <div className="px-1.5 pb-1 pt-1.5">
-        <div className="text-[13px] font-medium leading-[18px]">{q.question}</div>
-        {q.detail && <div className="mt-0.5 text-[12px] leading-[17px] text-virgilio-muted">{q.detail}</div>}
+        <div className="text-[14px] font-medium leading-[20px]">{q.question}</div>
+        {q.detail && <div className="mt-0.5 text-[13px] leading-[18px] text-virgilio-muted">{q.detail}</div>}
       </div>
       <div className="mt-0.5 flex flex-col">
         {options.map((o, i) => (
@@ -75,14 +79,14 @@ function Choice({ q, busy, onAnswer }: { q: AgentQuestion; busy: boolean; onAnsw
           >
             <span className="min-w-0 flex-1">
               <span className="flex items-center gap-1.5">
-                <span className="truncate text-[13px] leading-[18px]">{o.label}</span>
+                <span className="truncate text-[14px] leading-[20px]">{o.label}</span>
                 {o.recommended && (
                   <span className="shrink-0 rounded-full bg-[#EDE4FF] px-1.5 text-[10.5px] font-medium leading-[16px] text-virgilio-purple" data-recommended>
                     Recommended
                   </span>
                 )}
               </span>
-              {o.detail && <span className="block truncate text-[12px] leading-[16px] text-virgilio-muted">{o.detail}</span>}
+              {o.detail && <span className="block truncate text-[13px] leading-[18px] text-virgilio-muted">{o.detail}</span>}
             </span>
           </button>
         ))}
@@ -92,7 +96,7 @@ function Choice({ q, busy, onAnswer }: { q: AgentQuestion; busy: boolean; onAnsw
             disabled={busy}
             onClick={() => window.dispatchEvent(new CustomEvent(COMPOSE_EVENT, { detail: { text: '@' } }))}
             data-choice-other
-            className="gio-pressable flex min-h-9 w-full items-center rounded-lg px-2 py-1.5 text-left text-[13px] text-virgilio-muted hover:bg-[#F1F0EC] hover:text-virgilio-text disabled:opacity-50"
+            className="gio-pressable flex min-h-9 w-full items-center rounded-lg px-2 py-1.5 text-left text-[14px] text-virgilio-muted hover:bg-[#F1F0EC] hover:text-virgilio-text disabled:opacity-50"
           >
             {q.other_label}
           </button>
@@ -107,14 +111,14 @@ function Question({ q, busy, onAnswer }: { q: AgentQuestion; busy: boolean; onAn
   if (q.options?.length) return <Choice q={q} busy={busy} onAnswer={onAnswer} />
   return (
     <div className="gio-arrive rounded-xl border border-virgilio-purple/40 bg-white p-3" role="group" aria-label="Gio asks">
-      <div className="text-[13px] font-medium leading-[18px]">{q.question}</div>
-      {q.detail && <div className="mt-1 text-[12px] leading-[17px] text-virgilio-muted">{q.detail}</div>}
+      <div className="text-[14px] font-medium leading-[20px]">{q.question}</div>
+      {q.detail && <div className="mt-1 text-[13px] leading-[18px] text-virgilio-muted">{q.detail}</div>}
       <input
         value={text}
         onChange={(e) => setText(e.target.value)}
         placeholder="Anything to add? (optional)"
         aria-label="Anything to add"
-        className="mt-2 h-8 w-full rounded-lg border border-virgilio-border bg-white px-2.5 text-[12px] text-virgilio-text placeholder:text-[#8A8F9E] focus:border-[var(--input-border-focus)] focus:shadow-[var(--input-ring)] focus:outline-none"
+        className="mt-2 h-8 w-full rounded-lg border border-virgilio-border bg-white px-2.5 text-[14px] text-virgilio-text placeholder:text-[#8A8F9E] focus:border-[var(--input-border-focus)] focus:shadow-[var(--input-ring)] focus:outline-none"
       />
       <div className="mt-2 flex gap-2">
         <Button className="h-8 flex-1 px-3 text-[12px]" disabled={busy} onClick={() => onAnswer(true, text.trim() || null, null)}>
@@ -140,7 +144,7 @@ function SendCard({ p, busy, onAnswer }: { p: PendingSend; busy: boolean; onAnsw
   const empty = !text.trim()
   return (
     <div className="gio-arrive rounded-xl border border-virgilio-purple/40 bg-white p-3" role="group" aria-label={words.title} data-send-card>
-      <div className="flex items-center gap-2 text-[13px] font-medium leading-[18px]">
+      <div className="flex items-center gap-2 text-[14px] font-medium leading-[20px]">
         <Send className="h-3.5 w-3.5 shrink-0 text-virgilio-purple" />
         <span className="min-w-0 truncate">{words.title}</span>
       </div>
@@ -150,7 +154,7 @@ function SendCard({ p, busy, onAnswer }: { p: PendingSend; busy: boolean; onAnsw
         aria-label={words.placeholder}
         placeholder={words.placeholder}
         rows={Math.min(8, Math.max(3, text.split('\n').length + 1))}
-        className="mt-2 w-full resize-none rounded-lg border border-virgilio-border bg-white px-2.5 py-2 text-[13px] leading-[19px] text-virgilio-text placeholder:text-[#8A8F9E] focus:border-[var(--input-border-focus)] focus:shadow-[var(--input-ring)] focus:outline-none"
+        className="mt-2 w-full resize-none rounded-lg border border-virgilio-border bg-white px-2.5 py-2 text-[14px] leading-[21px] text-virgilio-text placeholder:text-[#8A8F9E] focus:border-[var(--input-border-focus)] focus:shadow-[var(--input-ring)] focus:outline-none"
       />
       <div className="mt-1 flex items-center justify-between gap-2 text-[11px] leading-[16px] text-virgilio-muted">
         <span className="min-w-0 truncate">{words.hint}</span>
@@ -173,7 +177,7 @@ function UserBubble({ text, jobs }: { text: string; jobs: Turn['jobs'] }) {
   const segments = tagSegments(text, jobs)
   return (
     <div className="flex justify-end" data-turn-user>
-      <div className="max-w-[88%] rounded-2xl rounded-br-md bg-[#F1F0EC] px-3 py-2 text-[13px] leading-[19px]">
+      <div className="max-w-[88%] rounded-2xl rounded-br-md bg-[#F1F0EC] px-3.5 py-2 text-[15px] leading-[22px]">
         <span className="whitespace-pre-wrap break-words">
           {segments.map((seg, i) =>
             seg.tag ? (
@@ -215,6 +219,11 @@ function TurnView({ run, turn, last, busy, error, onAnswer, onSend, onRetry, onL
           <GioGlyph size={14} />
         </span>
         <div className="min-w-0 flex-1 space-y-2.5">
+          {planOf(steps) && (
+            <div className="text-[14px] leading-[21px] text-virgilio-muted" data-plan>
+              {planOf(steps)}
+            </div>
+          )}
           <StepsGroup steps={steps} running={running} progress={last ? progress : null} />
           {lists.map((s) => (
             <ListCard key={s.id} list={s.data!} onSaved={onListSaved} />
@@ -223,7 +232,7 @@ function TurnView({ run, turn, last, busy, error, onAnswer, onSend, onRetry, onL
           {last && run.status === 'waiting' && run.pending?.kind === 'send' && !error && <SendCard key={run.pending.id} p={run.pending} busy={busy} onAnswer={onSend} />}
           {turn.reply && <Markdown source={turn.reply} />}
           {last && error && (
-            <div className="flex items-center gap-2 text-[13px]">
+            <div className="flex items-center gap-2 text-[14px]">
               <span className="text-danger">Lost touch with Gio</span>
               <span className="text-virgilio-muted">·</span>
               <button type="button" className="font-medium underline-offset-2 hover:underline" onClick={onRetry}>
@@ -231,8 +240,8 @@ function TurnView({ run, turn, last, busy, error, onAnswer, onSend, onRetry, onL
               </button>
             </div>
           )}
-          {last && !error && run.status === 'failed' && <div className="text-[13px] text-danger">{run.error ?? 'Gio could not finish.'}</div>}
-          {last && !error && run.status === 'stopped' && !turn.reply && <div className="text-[12px] text-virgilio-muted">Stopped</div>}
+          {last && !error && run.status === 'failed' && <div className="text-[14px] text-danger">{run.error ?? 'Gio could not finish.'}</div>}
+          {last && !error && run.status === 'stopped' && !turn.reply && <div className="text-[13px] text-virgilio-muted">Stopped</div>}
         </div>
       </div>
     </div>

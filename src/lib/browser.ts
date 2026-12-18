@@ -218,6 +218,19 @@ export function workTabLine(tab: { title: string | null; url: string | null } | 
   return `Gio is working in another tab on ${where}`
 }
 
+/**
+ * The same element as read before: labels compared without case or spacing, and a label
+ * cut at the read's length still counts (2026-12-18: a click meant for a search result hit
+ * "Skip to aside" after the page under it had changed).
+ */
+export function sameLabel(now: string, expected: string): boolean {
+  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').replace(/[\u2026.]+$/, '').trim()
+  const a = norm(now)
+  const b = norm(expected)
+  if (!a || !b) return a === b
+  return a === b || a.startsWith(b) || b.startsWith(a)
+}
+
 /** The brow over the page while Gio is in control. */
 export const BROW_TEXT = 'Gio is working here'
 

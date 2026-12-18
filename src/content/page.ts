@@ -9,7 +9,7 @@
 // writes to someone; only the send steps, which carry the recruiter's word,
 // reach Connect and Message, and they send only the text they were given.
 import { MIN_PAGE_TEXT, PROFILE_SECTIONS, assembleText, clean, dropEchoedLines, isFoldLabel, type PageRead } from '@/lib/pageText'
-import { BROW_TEXT, ELEMENTS_MAX, LABEL_MAX, PAGE_TEXT_MAX, cutText, elementLabel, gioChangesData, isCheckpoint, isSearchField, isWriteLabel, pageKindOf, roleOf, type PageElement, type PageState } from '@/lib/browser'
+import { BROW_TEXT, ELEMENTS_MAX, sameLabel, LABEL_MAX, PAGE_TEXT_MAX, cutText, elementLabel, gioChangesData, isCheckpoint, isSearchField, isWriteLabel, pageKindOf, roleOf, type PageElement, type PageState } from '@/lib/browser'
 
 declare global {
   interface Window {
@@ -24,8 +24,8 @@ type Message =
   | { type: 'gio.readPage' }
   | { type: 'gio.fetchFile'; url: string }
   | { type: 'gio.pageState' }
-  | { type: 'gio.click'; ref: number }
-  | { type: 'gio.type'; ref: number; text: string; submit: boolean }
+  | { type: 'gio.click'; ref: number; expect?: string | null }
+  | { type: 'gio.type'; ref: number; text: string; submit: boolean; expect?: string | null }
   | { type: 'gio.scroll'; direction: 'down' | 'up' | 'end' | 'top' }
   | { type: 'gio.cursor'; op: 'show' | 'hide' }
   | { type: 'gio.control'; on: boolean }
@@ -411,9 +411,19 @@ function byRef(ref: number): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[${REF_ATTR}="${ref}"]`)
 }
 
-async function clickRef(ref: number): Promise<{ page: PageState; note: string | null }> {
+/** The [ref] still names what Gio read it as: a page that changed since its read refuses the step. */
+function checkExpected(ref: number, el: HTMLElement, expect: string | null | undefined) {
+  if (!expect) return
+  const now = labelOf(el)
+  if (!sameLabel(now, expect)) {
+    throw new Error(`The page changed since Gio read it: [${ref}] is now "${cutText(now || 'something else', 60)}", not "${cutText(expect, 60)}". Read the page again and use the new numbers.`)
+  }
+}
+
+async function clickRef(ref: number, expect?: string | null): Promise<{ page: PageState; note: string | null }> {
   const el = byRef(ref)
   if (!el) throw new Error(`There is no element [${ref}] on the page any more; read the page again.`)
+  checkExpected(ref, el, expect)
   const label = labelOf(el)
   if (isWriteLabel(label) || isWriteControl(el)) {
     throw new Error(`"${label || 'This button'}" writes to someone; Gio does not click it. Use send_connection or send_message, which ask the recruiter first.`)
@@ -465,9 +475,10 @@ function pressEnter(el: HTMLElement) {
   if (form && typeof form.requestSubmit === 'function') form.requestSubmit()
 }
 
-async function typeRef(ref: number, text: string, submit: boolean): Promise<{ page: PageState; note: string | null }> {
+async function typeRef(ref: number, text: string, submit: boolean, expect?: string | null): Promise<{ page: PageState; note: string | null }> {
   const el = byRef(ref)
   if (!el) throw new Error(`There is no element [${ref}] on the page any more; read the page again.`)
+  checkExpected(ref, el, expect)
   const role = roleOf(el.tagName, el.getAttribute('type'), el.getAttribute('role'), el.isContentEditable)
   const ok = isSearchField({
     role,
@@ -642,9 +653,9 @@ async function handle(message: Message): Promise<unknown> {
     case 'gio.pageState':
       return { ok: true, page: pageState() }
     case 'gio.click':
-      return { ok: true, ...(await clickRef(message.ref)) }
+      return { ok: true, ...(await clickRef(message.ref, message.expect)) }
     case 'gio.type':
-      return { ok: true, ...(await typeRef(message.ref, message.text, message.submit)) }
+      return { ok: true, ...(await typeRef(message.ref, message.text, message.submit, message.expect)) }
     case 'gio.scroll':
       return { ok: true, ...(await scrollPage(message.direction)) }
     case 'gio.cursor':

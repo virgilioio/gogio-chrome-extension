@@ -8,7 +8,7 @@ import { pageKind, type PageKind } from './pageKind.ts'
 
 export type RunStatus = 'running' | 'waiting' | 'done' | 'stopped' | 'failed'
 /** browser: a step the extension runs in Gio's working tab; send: a connection request or message. */
-export type StepKind = 'tool' | 'note' | 'ask' | 'report' | 'list' | 'browser' | 'send'
+export type StepKind = 'tool' | 'note' | 'ask' | 'report' | 'list' | 'browser' | 'send' | 'plan'
 export type StepState = 'running' | 'done' | 'failed' | 'waiting' | 'answered'
 
 export interface ListRow {
@@ -340,11 +340,29 @@ export function stepsOfTurn(steps: Step[], n: number): Step[] {
 }
 
 /** The folded line over a turn's steps. */
-export function workingLine(steps: Step[], running: boolean): string {
-  const shown = steps.filter((s) => s.kind !== 'list' && s.kind !== 'note')
+/** The steps the fold counts and lists: not the list cards, notes or the plan, which show on their own. */
+export function foldedSteps(steps: Step[]): Step[] {
+  return steps.filter((s) => s.kind !== 'list' && s.kind !== 'note' && s.kind !== 'plan')
+}
+
+/**
+ * The folded steps' one line. While Gio works: what it is doing right now (the live
+ * progress words, else the running step) and how many steps so far; once done, the count.
+ */
+export function workingLine(steps: Step[], running: boolean, live: string | null = null): string {
+  const shown = foldedSteps(steps)
   const n = shown.length
-  if (running) return n ? `Working \u00b7 ${n} step${n === 1 ? '' : 's'}` : 'Working'
-  return `${n} step${n === 1 ? '' : 's'}`
+  const count = `${n} step${n === 1 ? '' : 's'}`
+  if (!running) return count
+  const current = live ?? [...shown].reverse().find((s) => s.state === 'running')?.label ?? null
+  if (current) return n ? `${current} \u00b7 ${count}` : current
+  return n ? `Working \u00b7 ${count}` : 'Working'
+}
+
+/** The plan Gio shared for this turn, the latest one. */
+export function planOf(steps: Step[]): string | null {
+  const plan = [...steps].reverse().find((s) => s.kind === 'plan')
+  return plan?.label ?? null
 }
 
 export function isEnded(status: RunStatus): boolean {

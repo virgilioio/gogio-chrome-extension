@@ -22,7 +22,7 @@ function Inlines({ nodes }: { nodes: Inline[] }) {
             )
           case 'code':
             return (
-              <code key={i} className="rounded bg-[#F1F0EC] px-1 py-px font-mono text-[12px]">
+              <code key={i} className="rounded bg-[#F1F0EC] px-1 py-px font-mono text-[13px]">
                 {n.text}
               </code>
             )
@@ -41,7 +41,7 @@ function Inlines({ nodes }: { nodes: Inline[] }) {
 function BlockView({ block }: { block: Block }) {
   switch (block.kind) {
     case 'heading': {
-      const size = block.level === 1 ? 'text-[14px]' : 'text-[13px]'
+      const size = block.level === 1 ? 'text-[16px]' : 'text-[15px]'
       return (
         <div className={`font-poppins ${size} font-semibold tracking-[-0.01em] [&:not(:first-child)]:mt-3`}>
           <Inlines nodes={block.children} />
@@ -75,7 +75,7 @@ function BlockView({ block }: { block: Block }) {
 export function Markdown({ source, className = '' }: { source: string; className?: string }) {
   const blocks = useMemo(() => parseMarkdown(source), [source])
   return (
-    <div className={`text-[13px] leading-[20px] text-virgilio-text ${className}`}>
+    <div className={`text-[15px] leading-[23px] text-virgilio-text ${className}`}>
       {blocks.map((b, i) => (
         <BlockView key={i} block={b} />
       ))}

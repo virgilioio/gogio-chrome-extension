@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  sameLabel,
   adoptsTab,
   cutText,
   gioChangesData,
@@ -145,4 +146,12 @@ test('cutText never leaves half a character', () => {
     assert.ok(!/[\uD800-\uDBFF]$/.test(out))
   }
   assert.equal(cutText('hello', 10), 'hello')
+})
+
+test('a click goes only where Gio read it: the label must still match', () => {
+  assert.equal(sameLabel('Ashish Yakri • 2nd SMB Outbound SDR', 'Ashish Yakri • 2nd SMB Outbound SDR'), true)
+  assert.equal(sameLabel('Ashish Yakri • 2nd SMB Outbound SDR (NAMER) at Rippling', 'Ashish Yakri • 2nd SMB Outbound SDR…'), true)
+  assert.equal(sameLabel('  show ALL 4 experiences ', 'Show all 4 experiences'), true)
+  assert.equal(sameLabel('Skip to aside', 'Khadir Mohammed • 2nd SDR - APAC at Deel'), false)
+  assert.equal(sameLabel('Home, new feed updates', 'Ravinder Singh'), false)
 })
