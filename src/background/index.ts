@@ -9,7 +9,7 @@ import {
 import type { PageRead } from '@/lib/pageText'
 import type { LinkedinPerson } from '@/lib/api'
 import { currentSession, signIn, signOut, SignInCancelled, supabase } from './session'
-import { idleBrowser, runBrowserCalls, showWorkTab, stopBrowser, watchWorkTab, workTab, type BrowserDeps } from './browser'
+import { idleBrowser, runBrowserCalls, showWorkTab, stopBrowser, userStopped, userTookOver, watchWorkTab, workTab, type BrowserDeps } from './browser'
 
 // The toolbar icon opens the side panel (no popup).
 chrome.runtime.onInstalled.addListener(() => {
@@ -288,6 +288,12 @@ async function handle(request: WorkerRequest): Promise<WorkerResponse> {
       return { ok: true, data: await showWorkTab() }
     case 'browser.status':
       return { ok: true, data: await workTab() }
+    case 'browser.userStop':
+      userStopped(browserDeps)
+      return { ok: true, data: null }
+    case 'browser.userTookOver':
+      userTookOver()
+      return { ok: true, data: null }
     default:
       return { ok: false, error: 'Unknown request.' }
   }

@@ -3,7 +3,7 @@ import { Button } from '@/ui/Button'
 import { GioGlyph } from '@/ui/GioGlyph'
 import { Markdown } from '@/ui/Markdown'
 import { Check, ChevronDown, MousePointer, Send } from '@/ui/icons'
-import { isEnded, sendCardWords, sendCounter, stepsOfTurn, tagSegments, workingLine, yesLabel, type AgentQuestion, type PendingSend, type RunView, type Step, type Turn } from '@/lib/thread'
+import { COMPOSE_EVENT, isEnded, sendCardWords, sendCounter, stepsOfTurn, tagSegments, workingLine, yesLabel, type AgentQuestion, type PendingSend, type RunView, type Step, type Turn } from '@/lib/thread'
 import { ListCard } from './ListCard'
 
 function Glyph({ step }: { step: Step }) {
@@ -50,8 +50,61 @@ function StepsGroup({ steps, running, progress }: { steps: Step[]; running: bool
   )
 }
 
-function Question({ q, busy, onAnswer }: { q: AgentQuestion; busy: boolean; onAnswer: (yes: boolean, text: string | null) => void }) {
+/**
+ * A choice Gio asks for (which job a search is for): one row per option,
+ * Gio's recommendation first and marked, a click answers; the last row
+ * ("Another job...") starts writing in the box with the job picker open.
+ */
+function Choice({ q, busy, onAnswer }: { q: AgentQuestion; busy: boolean; onAnswer: (yes: boolean, text: string | null, choice: number | null) => void }) {
+  const options = q.options ?? []
+  return (
+    <div className="gio-arrive rounded-xl border border-virgilio-purple/40 bg-white p-1.5" role="group" aria-label="Gio asks" data-choice>
+      <div className="px-1.5 pb-1 pt-1.5">
+        <div className="text-[13px] font-medium leading-[18px]">{q.question}</div>
+        {q.detail && <div className="mt-0.5 text-[12px] leading-[17px] text-virgilio-muted">{q.detail}</div>}
+      </div>
+      <div className="mt-0.5 flex flex-col">
+        {options.map((o, i) => (
+          <button
+            key={i}
+            type="button"
+            disabled={busy}
+            onClick={() => onAnswer(true, null, i)}
+            data-choice-option={i}
+            className="gio-pressable flex min-h-9 w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-[#F1F0EC] disabled:opacity-50"
+          >
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-1.5">
+                <span className="truncate text-[13px] leading-[18px]">{o.label}</span>
+                {o.recommended && (
+                  <span className="shrink-0 rounded-full bg-[#EDE4FF] px-1.5 text-[10.5px] font-medium leading-[16px] text-virgilio-purple" data-recommended>
+                    Recommended
+                  </span>
+                )}
+              </span>
+              {o.detail && <span className="block truncate text-[12px] leading-[16px] text-virgilio-muted">{o.detail}</span>}
+            </span>
+          </button>
+        ))}
+        {q.other_label && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => window.dispatchEvent(new CustomEvent(COMPOSE_EVENT, { detail: { text: '@' } }))}
+            data-choice-other
+            className="gio-pressable flex min-h-9 w-full items-center rounded-lg px-2 py-1.5 text-left text-[13px] text-virgilio-muted hover:bg-[#F1F0EC] hover:text-virgilio-text disabled:opacity-50"
+          >
+            {q.other_label}
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function Question({ q, busy, onAnswer }: { q: AgentQuestion; busy: boolean; onAnswer: (yes: boolean, text: string | null, choice: number | null) => void }) {
   const [text, setText] = useState('')
+  if (q.options?.length) return <Choice q={q} busy={busy} onAnswer={onAnswer} />
   return (
     <div className="gio-arrive rounded-xl border border-virgilio-purple/40 bg-white p-3" role="group" aria-label="Gio asks">
       <div className="text-[13px] font-medium leading-[18px]">{q.question}</div>
@@ -64,10 +117,10 @@ function Question({ q, busy, onAnswer }: { q: AgentQuestion; busy: boolean; onAn
         className="mt-2 h-8 w-full rounded-lg border border-virgilio-border bg-white px-2.5 text-[12px] text-virgilio-text placeholder:text-[#8A8F9E] focus:border-[var(--input-border-focus)] focus:shadow-[var(--input-ring)] focus:outline-none"
       />
       <div className="mt-2 flex gap-2">
-        <Button className="h-8 flex-1 px-3 text-[12px]" disabled={busy} onClick={() => onAnswer(true, text.trim() || null)}>
+        <Button className="h-8 flex-1 px-3 text-[12px]" disabled={busy} onClick={() => onAnswer(true, text.trim() || null, null)}>
           {yesLabel(q)}
         </Button>
-        <Button variant="secondary" className="h-8 px-3 text-[12px]" disabled={busy} onClick={() => onAnswer(false, text.trim() || null)}>
+        <Button variant="secondary" className="h-8 px-3 text-[12px]" disabled={busy} onClick={() => onAnswer(false, text.trim() || null, null)}>
           No
         </Button>
       </div>
@@ -143,7 +196,7 @@ interface TurnProps {
   last: boolean
   busy: boolean
   error: string | null
-  onAnswer: (yes: boolean, text: string | null) => void
+  onAnswer: (yes: boolean, text: string | null, choice: number | null) => void
   onSend: (send: boolean, text: string | null) => void
   onRetry: () => void
   onListSaved: (note: string) => void
@@ -192,7 +245,7 @@ interface Props {
   busy: boolean
   error: string | null
   empty: JSX.Element
-  onAnswer: (yes: boolean, text: string | null) => void
+  onAnswer: (yes: boolean, text: string | null, choice: number | null) => void
   onSend: (send: boolean, text: string | null) => void
   onRetry: () => void
   onListSaved: (note: string) => void

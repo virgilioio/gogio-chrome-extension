@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 
 import { Button } from '@/ui/Button'
 import { ArrowUp, Briefcase, FileText, MessageSquarePlus, Plus, Square } from '@/ui/icons'
 import type { JobOption } from '@/lib/api'
-import { filterJobs, insertTag, sendText, tagQuery, tagSegments, tagsInText, type TurnJob } from '@/lib/thread'
+import { COMPOSE_EVENT, filterJobs, insertTag, sendText, tagQuery, tagSegments, tagsInText, type TurnJob } from '@/lib/thread'
 import { useJobs } from '../profile/AddToJob'
 
 const MAX_ROWS = 6
@@ -121,6 +121,22 @@ export function Composer({ working, disabled, placeholder, suggestions, onSend, 
       send()
     }
   }
+
+  // The choice card's "Another job...": start writing with "@" and the job picker open.
+  useEffect(() => {
+    const onCompose = (e: Event) => {
+      const start = (e as CustomEvent<{ text?: string }>).detail?.text ?? ''
+      const el = areaRef.current
+      const value = text && !text.endsWith(' ') ? `${text} ${start}` : `${text}${start}`
+      onChange(value, value.length)
+      requestAnimationFrame(() => {
+        el?.focus()
+        el?.setSelectionRange(value.length, value.length)
+      })
+    }
+    window.addEventListener(COMPOSE_EVENT, onCompose)
+    return () => window.removeEventListener(COMPOSE_EVENT, onCompose)
+  })
 
   const onChange = (value: string, pos: number) => {
     setText(value)

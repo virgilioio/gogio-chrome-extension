@@ -1,14 +1,15 @@
 // Gio Helper's content script, on LinkedIn (Recruiter included) and Gio ATS.
 // Phase 1: reads the profile on the page when the worker asks, and fetches a
 // file the page is allowed to fetch (a Save-to-PDF link). Phase 2 (2026-12-18):
-// Gio's hands in its working tab: reads any page as text with numbered
+// Gio's hands in the recruiter's own tab (since 2026-12-18; before, a hidden tab
+// of its own): reads any page as text with numbered
 // elements, clicks, types into search boxes, scrolls, and sends a connection
 // request or a message once the recruiter said so, under a drawn cursor so
 // the recruiter sees what Gio does. The generic click refuses anything that
 // writes to someone; only the send steps, which carry the recruiter's word,
 // reach Connect and Message, and they send only the text they were given.
 import { MIN_PAGE_TEXT, PROFILE_SECTIONS, assembleText, clean, dropEchoedLines, isFoldLabel, type PageRead } from '@/lib/pageText'
-import { ELEMENTS_MAX, LABEL_MAX, PAGE_TEXT_MAX, elementLabel, isCheckpoint, isSearchField, isWriteLabel, pageKindOf, roleOf, type PageElement, type PageState } from '@/lib/browser'
+import { BROW_TEXT, ELEMENTS_MAX, LABEL_MAX, PAGE_TEXT_MAX, cutText, elementLabel, gioChangesData, isCheckpoint, isSearchField, isWriteLabel, pageKindOf, roleOf, type PageElement, type PageState } from '@/lib/browser'
 
 declare global {
   interface Window {
@@ -27,6 +28,7 @@ type Message =
   | { type: 'gio.type'; ref: number; text: string; submit: boolean }
   | { type: 'gio.scroll'; direction: 'down' | 'up' | 'end' | 'top' }
   | { type: 'gio.cursor'; op: 'show' | 'hide' }
+  | { type: 'gio.control'; on: boolean }
   | { type: 'gio.send'; action: 'connect' | 'message'; text: string }
 
 // ---------- the profile reader (phase 1) ----------
@@ -211,6 +213,95 @@ function cursorPress() {
   ring.classList.add('press')
 }
 
+// ---------- Gio in control: the frame and the brow (2026-12-18, after Claude in Chrome) ----------
+// While Gio drives the tab, a glowing purple frame runs around the page and a brow on its top
+// edge says "Gio is working here" with Stop. Clicking or typing on the page yourself takes over:
+// Gio pauses and says so. Gio's own clicks are synthetic (isTrusted false), so they never count.
+
+const FRAME_ID = 'gio-helper-frame'
+let frameHost: HTMLElement | null = null
+let tookOver = false
+
+function tellWorker(type: 'browser.userStop' | 'browser.userTookOver') {
+  try {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) void chrome.runtime.sendMessage({ type }).catch(() => undefined)
+  } catch {
+    // The extension was reloaded under the page: nothing to tell.
+  }
+  window.dispatchEvent(new CustomEvent('gio-helper', { detail: type }))
+}
+
+function onUserInput(e: Event) {
+  if (!frameHost || !e.isTrusted || tookOver) return
+  if (e.composedPath().includes(frameHost)) return
+  if (e instanceof KeyboardEvent && (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta')) return
+  tookOver = true
+  hideFrame()
+  tellWorker('browser.userTookOver')
+}
+
+function showFrame() {
+  tookOver = false
+  if (frameHost && frameHost.isConnected) return
+  const host = document.createElement('div')
+  host.id = FRAME_ID
+  host.style.cssText = 'position:fixed;inset:0;z-index:2147483646;pointer-events:none;'
+  const root = host.attachShadow({ mode: 'closed' })
+  const style = document.createElement('style')
+  style.textContent = [
+    ':host{all:initial}',
+    '.frame{position:fixed;inset:0;border:3px solid #6F3FF5;border-radius:6px;box-shadow:inset 0 0 18px 2px rgba(111,63,245,.45),0 0 0 1px rgba(111,63,245,.25);pointer-events:none;opacity:0;animation:gio-in 220ms cubic-bezier(0.23,1,0.32,1) forwards, gio-glow 2.4s ease-in-out 220ms infinite;}',
+    '.brow{position:fixed;top:0;left:50%;transform:translate(-50%,-4px);display:flex;align-items:center;gap:10px;padding:6px 6px 7px 14px;background:#6F3FF5;color:#fff;border-radius:0 0 12px 12px;box-shadow:0 6px 18px -6px rgba(13,13,9,.35);font:600 13px/18px Poppins,Inter,system-ui,sans-serif;pointer-events:auto;opacity:0;animation:gio-drop 220ms cubic-bezier(0.23,1,0.32,1) forwards;white-space:nowrap;}',
+    '.mark{display:inline-flex;align-items:center;gap:3px}',
+    '.mark i{display:block;width:7px;height:7px;border-radius:999px;background:#fff}',
+    '.mark b{display:block;width:5px;height:11px;border-radius:999px;background:#fff}',
+    '.stop{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border:0;border-radius:8px;background:#0D0D09;color:#fff;font:600 12.5px/1 Poppins,Inter,system-ui,sans-serif;cursor:pointer;transition:transform 160ms cubic-bezier(0.23,1,0.32,1);}',
+    '.stop:active{transform:scale(.97)}',
+    '.stop:focus-visible{outline:2px solid #fff;outline-offset:2px}',
+    '.stop span{display:block;width:9px;height:9px;border-radius:2px;background:#fff}',
+    '@keyframes gio-in{to{opacity:1}}',
+    '@keyframes gio-drop{to{opacity:1;transform:translate(-50%,0)}}',
+    '@keyframes gio-glow{0%,100%{box-shadow:inset 0 0 18px 2px rgba(111,63,245,.45),0 0 0 1px rgba(111,63,245,.25)}50%{box-shadow:inset 0 0 28px 6px rgba(111,63,245,.30),0 0 0 1px rgba(111,63,245,.25)}}',
+    '@media (prefers-reduced-motion: reduce){.frame{animation:gio-in 220ms linear forwards}.brow{transform:translate(-50%,0);animation:gio-in 220ms linear forwards}}',
+  ].join('')
+  const frame = document.createElement('div')
+  frame.className = 'frame'
+  const brow = document.createElement('div')
+  brow.className = 'brow'
+  brow.setAttribute('role', 'status')
+  const mark = document.createElement('span')
+  mark.className = 'mark'
+  mark.setAttribute('aria-hidden', 'true')
+  mark.innerHTML = '<i></i><b></b>'
+  const words = document.createElement('span')
+  words.textContent = BROW_TEXT
+  const stop = document.createElement('button')
+  stop.type = 'button'
+  stop.className = 'stop'
+  stop.setAttribute('aria-label', 'Stop Gio')
+  stop.innerHTML = '<span></span>Stop'
+  stop.addEventListener('click', (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    hideFrame()
+    hideCursor()
+    tellWorker('browser.userStop')
+  })
+  brow.append(mark, words, stop)
+  root.append(style, frame, brow)
+  ;(document.body ?? document.documentElement).appendChild(host)
+  frameHost = host
+  window.addEventListener('pointerdown', onUserInput, true)
+  window.addEventListener('keydown', onUserInput, true)
+}
+
+function hideFrame() {
+  window.removeEventListener('pointerdown', onUserInput, true)
+  window.removeEventListener('keydown', onUserInput, true)
+  if (frameHost) frameHost.remove()
+  frameHost = null
+}
+
 // ---------- the page as the model reads it (phase 2) ----------
 
 const CLICKABLE = 'a[href], button, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="option"], [role="combobox"], [role="searchbox"], [role="textbox"], [role="checkbox"], [role="radio"], [role="switch"], input:not([type="hidden"]), textarea, select, [contenteditable="true"]'
@@ -269,12 +360,15 @@ function collectElements(doc: Document): PageElement[] {
     if (!label && role !== 'searchbox' && role !== 'textbox' && role !== 'combobox') continue
     const href = h.tagName === 'A' ? (h as HTMLAnchorElement).getAttribute('href') : null
     h.setAttribute(REF_ATTR, String(ref))
-    out.push({ ref, role, label: label.slice(0, LABEL_MAX), href: href ? href.slice(0, 300) : null, write: isWriteLabel(label) || isWriteControl(h) })
+    const write = isWriteLabel(label) || isWriteControl(h) || (onGio() && gioChangesData(role, label))
+    out.push({ ref, role, label: cutText(label, LABEL_MAX), href: href ? cutText(href, 300) : null, write })
     ref += 1
     if (out.length >= ELEMENTS_MAX) break
   }
   return out
 }
+
+const onGio = () => pageKindOf(location.href) === 'gio'
 
 /** Send buttons without a label of their own (an icon), and submit buttons in a message form. */
 function isWriteControl(el: HTMLElement): boolean {
@@ -289,7 +383,7 @@ function pageText(doc: Document): string {
   let text = dropEchoedLines(clean(main.innerText))
   const dialog = doc.querySelector<HTMLElement>('[role="dialog"]')
   if (dialog && dialog.offsetParent !== null) text = `## dialog\n${dropEchoedLines(clean(dialog.innerText))}\n\n## page\n${text}`
-  return text.length > PAGE_TEXT_MAX ? text.slice(0, PAGE_TEXT_MAX) + '\n... [cut]' : text
+  return text.length > PAGE_TEXT_MAX ? cutText(text, PAGE_TEXT_MAX) + '\n... [cut]' : text
 }
 
 function pageState(): PageState {
@@ -323,6 +417,9 @@ async function clickRef(ref: number): Promise<{ page: PageState; note: string | 
   const label = labelOf(el)
   if (isWriteLabel(label) || isWriteControl(el)) {
     throw new Error(`"${label || 'This button'}" writes to someone; Gio does not click it. Use send_connection or send_message, which ask the recruiter first.`)
+  }
+  if (onGio() && gioChangesData(roleOf(el.tagName, el.getAttribute('type'), el.getAttribute('role'), el.isContentEditable), label)) {
+    throw new Error(`"${label || 'This button'}" would change something in Gio ATS; Gio only browses here. Use your Gio tools (add_to_gio and the rest), which ask the recruiter when they need to.`)
   }
   el.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' })
   await wait(350)
@@ -392,7 +489,7 @@ async function typeRef(ref: number, text: string, submit: boolean): Promise<{ pa
   await wait(400)
   if (submit) pressEnter(el)
   await settle(submit ? 1500 : 500)
-  return { page: pageState(), note: submit ? `Typed "${text.slice(0, 60)}" and pressed Enter` : `Typed "${text.slice(0, 60)}"` }
+  return { page: pageState(), note: submit ? `Typed "${cutText(text, 60)}" and pressed Enter` : `Typed "${cutText(text, 60)}"` }
 }
 
 async function scrollPage(direction: 'down' | 'up' | 'end' | 'top'): Promise<{ page: PageState; note: string | null }> {
@@ -553,6 +650,15 @@ async function handle(message: Message): Promise<unknown> {
     case 'gio.cursor':
       if (message.op === 'hide') hideCursor()
       else ensureCursor()
+      return { ok: true }
+    case 'gio.control':
+      if (message.on) {
+        showFrame()
+        ensureCursor()
+      } else {
+        hideFrame()
+        hideCursor()
+      }
       return { ok: true }
     case 'gio.send':
       return { ok: true, ...(message.action === 'connect' ? await sendConnection(message.text) : await sendMessage(message.text)), page: pageState() }

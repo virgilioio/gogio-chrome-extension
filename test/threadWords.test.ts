@@ -29,6 +29,7 @@ import {
   yesLabel,
   type ListData,
   type Step,
+  answerWord,
 } from '../src/lib/thread.ts'
 import type { CandidateView } from '../src/lib/api.ts'
 
@@ -144,7 +145,7 @@ test('list cards: picks first, counts, what can be saved', () => {
 
 test('suggestions follow the situation', () => {
   const person = { name: 'Priya Raman' } as unknown as Parameters<typeof suggestions>[0]['person']
-  assert.deepEqual(suggestions({ onProfile: true, person, candidate: null }), ['Add Priya to the right job', 'Add Priya to the talent pool', "Find Priya's contact details"])
+  assert.deepEqual(suggestions({ onProfile: true, person, candidate: null }), ['Is Priya a fit for any of my jobs?', 'Add Priya to the right job', 'Draft a connection note to Priya'])
   assert.equal(suggestions({ onProfile: true, person, candidate: candidate([job()]) })[0], "Check Priya's Gio Fit and suggest the next step")
   assert.equal(suggestions({ onProfile: true, person, candidate: candidate([]) })[0], 'Add Priya to the right job')
   assert.equal(suggestions({ onProfile: false, person: null, candidate: null }).length, 3)
@@ -175,4 +176,12 @@ test('the send card: words, counter and who needs you', () => {
   assert.equal(pendingNeedsYou({ kind: 'ask', id: 'q', question: 'Spend?', detail: null, permission: 'credits', count: 1 }), true)
   assert.equal(pendingNeedsYou({ kind: 'browser', calls: [] }), false)
   assert.equal(pendingNeedsYou(null), false)
+})
+
+test('a choice answers with the row picked; a list read off LinkedIn says so', () => {
+  const q = { kind: 'ask' as const, id: 'a', question: 'Which job?', detail: null, permission: 'none' as const, count: null, options: [{ label: 'Senior Designer', detail: null, value: 'j1', recommended: true }] }
+  assert.equal(answerWord(q, true, 0), 'Chose: Senior Designer')
+  assert.equal(answerWord({ ...q, options: null }, true, null), 'Yes')
+  const list = { project_id: 'page_1', name: 'x', url: 'https://www.linkedin.com/search/results/people/', counts: { gio: 0, pdl: 0, apollo: 0, total: 3 }, rows: [], title: null, picks: [{ key: 'p1', why: 'y' }], source: 'page' as const }
+  assert.equal(listCount(list), '3 people from LinkedIn \u00b7 1 picked')
 })

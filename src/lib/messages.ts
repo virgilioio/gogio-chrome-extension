@@ -69,6 +69,10 @@ export type WorkerRequest =
   | { type: 'browser.show' }
   /** Where the working tab is, or null when Gio has none. */
   | { type: 'browser.status' }
+  /** From the page: the recruiter pressed Stop on the brow over the page. */
+  | { type: 'browser.userStop' }
+  /** From the page: the recruiter clicked or typed on the page while Gio worked. */
+  | { type: 'browser.userTookOver' }
 
 export interface BrowserRunResponse {
   results: BrowserResult[]
@@ -100,3 +104,5 @@ export const RESUME_CAUGHT = 'gio.resume.caught'
 export const BROWSER_PROGRESS = 'gio.browser.progress'
 /** Fired by the worker when the working tab appears, moves or closes: { tab: WorkTabInfo | null }. */
 export const BROWSER_TAB = 'gio.browser.tab'
+/** Fired by the worker when the recruiter pressed Stop on the page: the panel stops the conversation. */
+export const BROWSER_USER_STOP = 'gio.browser.userStop'

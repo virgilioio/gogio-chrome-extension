@@ -1,6 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  adoptsTab,
+  cutText,
+  gioChangesData,
   browserProgress,
   elementLabel,
   isCheckpoint,
@@ -110,5 +113,36 @@ test('progress words and the working-tab line', () => {
   assert.equal(workTabLine({ title: 'Priya', url: 'https://www.linkedin.com/in/priya' }, true), null)
   assert.equal(workTabLine({ title: 'Priya', url: 'https://www.linkedin.com/in/priya' }, false), 'Gio is working in another tab on LinkedIn')
   assert.equal(workTabLine({ title: null, url: 'https://www.linkedin.com/talent/search' }, false), 'Gio is working in another tab on LinkedIn Recruiter')
-  assert.equal(workTabLine({ title: null, url: 'https://app.gogio.io/jobs' }, false), 'Gio is working in another tab on Gio')
+  assert.equal(workTabLine({ title: null, url: 'https://app.gogio.io/jobs' }, false), 'Gio is working in another tab on Gio ATS')
+})
+
+test('Gio works in the tab you are on when it is LinkedIn, Gio ATS or empty', () => {
+  assert.equal(adoptsTab('https://www.linkedin.com/in/priya'), true)
+  assert.equal(adoptsTab('https://www.linkedin.com/talent/search'), true)
+  assert.equal(adoptsTab('https://app.gogio.io/jobs'), true)
+  assert.equal(adoptsTab('chrome://newtab/'), true)
+  assert.equal(adoptsTab('about:blank'), true)
+  assert.equal(adoptsTab(undefined), true)
+  assert.equal(adoptsTab('https://mail.google.com/mail/u/0'), false)
+  assert.equal(adoptsTab('https://evil.example/linkedin.com'), false)
+})
+
+test('in Gio ATS, Gio follows links, tabs and menus but never presses a button that changes data', () => {
+  assert.equal(gioChangesData('link', 'Open job'), false)
+  assert.equal(gioChangesData('tab', 'Scorecards'), false)
+  assert.equal(gioChangesData('searchbox', 'Search'), false)
+  assert.equal(gioChangesData('button', 'Reject'), true)
+  assert.equal(gioChangesData('button', 'Save'), true)
+  assert.equal(gioChangesData('button', 'Next'), false)
+  assert.equal(gioChangesData('button', 'Back'), false)
+})
+
+test('cutText never leaves half a character', () => {
+  const s = 'ab\u{1F600}cd'
+  for (let n = 0; n <= s.length; n++) {
+    const out = cutText(s, n)
+    assert.ok(out.length <= n)
+    assert.ok(!/[\uD800-\uDBFF]$/.test(out))
+  }
+  assert.equal(cutText('hello', 10), 'hello')
 })

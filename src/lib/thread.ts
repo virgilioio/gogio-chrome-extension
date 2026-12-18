@@ -43,6 +43,8 @@ export interface ListData {
   job?: { id: string; title: string; job_code: string | null } | null
   /** The countries the search is for. */
   places?: string[]
+  /** Where the rows came from: a Gio Find search, or a LinkedIn page Gio read. */
+  source?: 'find' | 'page'
 }
 
 export interface Step {
@@ -77,7 +79,28 @@ export interface AgentQuestion {
   detail: string | null
   permission: 'add' | 'credits' | 'send' | 'none'
   count: number | null
+  /** A choice instead of yes/no: the rows to pick from, Gio's recommendation first. */
+  options?: AskOption[] | null
+  /** A last row that lets you write your own ("Another job..."). */
+  other_label?: string | null
 }
+
+export interface AskOption {
+  label: string
+  detail: string | null
+  value: string | null
+  recommended: boolean
+}
+
+/** The step's line once you answered: Yes, No, or the row you picked (as the server writes it). */
+export function answerWord(q: AgentQuestion, yes: boolean, choice: number | null): string {
+  const picked = q.options && choice != null ? q.options[choice] : null
+  if (picked) return `Chose: ${picked.label}`
+  return yes ? 'Yes' : 'No'
+}
+
+/** Asks the composer to start writing with this text (the choice card's "Another job..."). */
+export const COMPOSE_EVENT = 'gio-compose'
 
 /** Browser steps the extension has to run in Gio's working tab, then answer through `step`. */
 export interface PendingBrowser {
@@ -394,6 +417,11 @@ export function rowLine(row: ListRow): string | null {
 /** "5 picked of 42 found" / "10 of 42 found" / "Nobody found", then "9 outside the US and Canada" when the search has places. */
 export function listCount(list: ListData): string {
   const total = list.counts.total
+  if (list.source === 'page') {
+    const picked = (list.picks ?? []).length
+    const people = total === 1 ? '1 person' : `${total} people`
+    return picked ? `${people} from LinkedIn · ${picked} picked` : `${people} from LinkedIn`
+  }
   if (!total) return 'Nobody found'
   const keys = new Set(list.rows.map((r) => r.key))
   const picked = (list.picks ?? []).filter((p) => keys.has(p.key)).length
@@ -464,7 +492,7 @@ export interface SuggestionInput {
   candidate: CandidateView | null
 }
 
-/** The chips over an empty composer, by situation. "@job" stays for the recruiter to fill. */
+/** The chips over an empty composer, by situation: questions and advice as well as searches. "@" stays for the recruiter to fill. */
 export function suggestions(input: SuggestionInput): string[] {
   const first = (input.person?.name ?? input.candidate?.name ?? '').trim().split(/\s+/)[0] || null
   const them = first ?? 'them'
@@ -477,7 +505,8 @@ export function suggestions(input: SuggestionInput): string[] {
         `Draft a note to ${them} about @`,
       ]
     }
-    return [`Add ${them} to the right job`, `Add ${them} to the talent pool`, `Find ${them}'s contact details`]
+    return [`Is ${them} a fit for any of my jobs?`, `Add ${them} to the right job`, `Draft a connection note to ${them}`]
   }
-  return ['Find senior Android engineers in Mexico for @', 'Who in @ is waiting on me?', 'Build a shortlist of five for @']
+  // A mix: advice, a look at a job, a search (Gio asks which job it is for).
+  return ['What should I focus on today?', 'Who in @ is waiting on me?', 'Find senior Android engineers in Mexico']
 }

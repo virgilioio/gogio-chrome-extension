@@ -1,13 +1,14 @@
-// Gio's working tab (phase 2, 2026-12-18): one LinkedIn or Gio tab of its
-// own, opened next to the recruiter's the first time the agent needs the
-// browser and kept for the rest. The worker runs the agent's browser steps
-// there one after another, at a human pace, through the content script, and
-// answers each with the page as text with numbered elements; on a profile it
-// also has Gio's reader structure the person. The recruiter's own tab is
-// never touched. Stop abandons the step in flight and skips the rest.
-import { BROWSER_PROGRESS, BROWSER_TAB, type WorkTabInfo } from '@/lib/messages'
+// Gio's hands in the browser. Phase 2 (2026-12-18) opened a hidden tab of Gio's own; Allan
+// the same evening: "I'd prefer that Gio works right in the tab I'm on ... the feel of the work
+// happening in front of you is the wow factor." So a conversation's browser steps run in the
+// tab the recruiter is on when Gio first needs the browser (LinkedIn, Recruiter, Gio ATS or a
+// new tab); on any other site Gio opens one tab in front instead, never navigating away from an
+// email being written. That tab stays the conversation's even if the recruiter switches away.
+// While Gio works, the page shows a purple frame and a brow with Stop (the content script);
+// Stop there, or the recruiter clicking or typing on the page, halts the batch.
+import { BROWSER_PROGRESS, BROWSER_TAB, BROWSER_USER_STOP, type WorkTabInfo } from '@/lib/messages'
 import type { PageRead } from '@/lib/pageText'
-import { browserProgress, openableUrl, pageKindOf, pauseFor, pauseKindFor, type BrowserCall, type BrowserResult, type PageState } from '@/lib/browser'
+import { NEW_TAB_URL, STOPPED_TEXT, TOOK_OVER_TEXT, adoptsTab, browserProgress, openableUrl, pageKindOf, pauseFor, pauseKindFor, type BrowserCall, type BrowserResult, type PageState } from '@/lib/browser'
 
 const TAB_KEY = 'gio.work.tab'
 const LOAD_TIMEOUT_MS = 25_000
@@ -26,9 +27,12 @@ export interface BrowserDeps {
 interface StoredTab {
   tabId: number
   windowId: number
+  /** The conversation this tab belongs to: a new conversation takes the tab you're on afresh. */
+  runId: string | null
 }
 
 let stopped = false
+let tookOver = false
 
 class StepError extends Error {
   constructor(message: string, readonly code: string) {
@@ -90,32 +94,57 @@ function waitForLoad(tabId: number, timeoutMs = LOAD_TIMEOUT_MS): Promise<void> 
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-/** Opens the working tab next to the recruiter's, or brings the one we have. */
-async function ensureWorkTab(url: string, deps: BrowserDeps): Promise<number> {
-  const existing = await workTab()
-  if (existing) {
-    await chrome.tabs.update(existing.tabId, { url })
-    await waitForLoad(existing.tabId)
-    return existing.tabId
-  }
+/**
+ * The conversation's tab: the one it already has, else the tab the recruiter is on when it is
+ * LinkedIn, Gio ATS or empty, else a new tab in front, next to theirs.
+ */
+async function runTab(runId: string, deps: BrowserDeps, firstUrl: string | null): Promise<number> {
+  const stored = await storedTab()
+  if (stored && stored.runId === runId && (await tabInfo(stored.tabId))) return stored.tabId
   const [current] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
-  const created = await chrome.tabs.create({
-    url,
-    active: false,
-    ...(current && current.id != null ? { windowId: current.windowId, index: current.index + 1 } : {}),
-  })
-  if (created.id == null) throw new StepError('Gio could not open a tab of its own.', 'NO_TAB')
-  await chrome.storage.session.set({ [TAB_KEY]: { tabId: created.id, windowId: created.windowId } satisfies StoredTab })
-  await waitForLoad(created.id)
+  let tabId: number
+  let windowId: number
+  if (current && current.id != null && adoptsTab(current.url)) {
+    tabId = current.id
+    windowId = current.windowId
+  } else {
+    const created = await chrome.tabs.create({
+      url: firstUrl ?? NEW_TAB_URL,
+      active: true,
+      ...(current && current.id != null ? { windowId: current.windowId, index: current.index + 1 } : {}),
+    })
+    if (created.id == null) throw new StepError('Gio could not open a tab.', 'NO_TAB')
+    tabId = created.id
+    windowId = created.windowId
+    await waitForLoad(tabId)
+  }
+  await chrome.storage.session.set({ [TAB_KEY]: { tabId, windowId, runId } satisfies StoredTab })
   await announceTab(deps)
-  return created.id
+  return tabId
 }
 
-async function currentTabId(deps: BrowserDeps): Promise<number> {
-  const tab = await workTab()
-  if (!tab) throw new StepError('Gio has no working tab yet; open a page first.', 'NO_TAB')
-  await deps.ensureContentScript(tab.tabId)
-  return tab.tabId
+/** Gio's frame and cursor on the page, drawn again after every page load. */
+async function takeControl(tabId: number, deps: BrowserDeps) {
+  await deps.ensureContentScript(tabId)
+  await deps.askTab(tabId, { type: 'gio.control', on: true })
+}
+
+async function navigate(tabId: number, url: string, deps: BrowserDeps) {
+  const tab = await tabInfo(tabId)
+  if (!tab || tab.url !== url) {
+    await chrome.tabs.update(tabId, { url })
+    await waitForLoad(tabId)
+    await wait(800)
+  }
+  await takeControl(tabId, deps)
+}
+
+async function currentTabId(runId: string, deps: BrowserDeps): Promise<number> {
+  const tabId = await runTab(runId, deps, null)
+  const tab = await tabInfo(tabId)
+  if (tab?.url && !adoptsTab(tab.url)) throw new StepError('Gio works only on LinkedIn and Gio ATS. Open a page there first.', 'NOT_HERE')
+  await takeControl(tabId, deps)
+  return tabId
 }
 
 function needReply<T>(reply: ContentReply<T> | null): asserts reply is { ok: true } & T {
@@ -153,17 +182,15 @@ async function runOne(runId: string, call: BrowserCall, deps: BrowserDeps): Prom
     case 'open_page': {
       const url = openableUrl(call.input.url)
       if (!url) throw new StepError('Gio opens only https addresses on linkedin.com and app.gogio.io.', 'BAD_URL')
-      const tabId = await ensureWorkTab(url, deps)
-      await wait(800)
-      await deps.ensureContentScript(tabId)
-      await deps.askTab(tabId, { type: 'gio.cursor', op: 'show' })
+      const tabId = await runTab(runId, deps, url)
+      await navigate(tabId, url, deps)
       progress('read')
       const page = await readState(tabId, deps)
       if (page.checkpoint) return checkpointResult(call.id, page)
       return { id: call.id, ok: true, page, error: null, code: null, note: null }
     }
     case 'read_page': {
-      const tabId = await currentTabId(deps)
+      const tabId = await currentTabId(runId, deps)
       progress('read')
       const page = await readState(tabId, deps)
       if (page.checkpoint) return checkpointResult(call.id, page)
@@ -172,7 +199,7 @@ async function runOne(runId: string, call: BrowserCall, deps: BrowserDeps): Prom
     case 'click':
     case 'type_text':
     case 'scroll': {
-      const tabId = await currentTabId(deps)
+      const tabId = await currentTabId(runId, deps)
       const message =
         call.name === 'click'
           ? { type: 'gio.click', ref: Number(call.input.ref) }
@@ -182,13 +209,15 @@ async function runOne(runId: string, call: BrowserCall, deps: BrowserDeps): Prom
       const reply = await deps.askTab<{ page: PageState; note: string | null }>(tabId, message)
       needReply(reply)
       // A click may have left for another page: the content script's read is of wherever we are now.
+      // A click or a search that loaded a new page loses the frame with the old page: draw it again.
+      if (call.name !== 'scroll') await takeControl(tabId, deps)
       const page = reply.page.kind === 'profile' && call.name === 'click' ? await readState(tabId, deps) : reply.page
       if (page.checkpoint) return checkpointResult(call.id, page)
       return { id: call.id, ok: true, page, error: null, code: null, note: reply.note }
     }
     case 'send_connection':
     case 'send_message': {
-      const tabId = await currentTabId(deps)
+      const tabId = await currentTabId(runId, deps)
       const action = call.name === 'send_message' ? 'message' : 'connect'
       const text = typeof call.input.text === 'string' ? call.input.text : ''
       if (!text.trim()) throw new StepError('Nothing to send.', 'EMPTY')
@@ -196,10 +225,7 @@ async function runOne(runId: string, call: BrowserCall, deps: BrowserDeps): Prom
       const tab = await tabInfo(tabId)
       // The send goes to the profile the card named: if the tab wandered, bring it back there first.
       if (want && tab?.url && pageKindOf(tab.url) === 'profile' && !sameProfile(tab.url, want)) {
-        await chrome.tabs.update(tabId, { url: want })
-        await waitForLoad(tabId)
-        await wait(800)
-        await deps.ensureContentScript(tabId)
+        await navigate(tabId, want, deps)
       }
       const reply = await deps.askTab<{ note: string; page: PageState }>(tabId, { type: 'gio.send', action, text })
       needReply(reply)
@@ -222,32 +248,41 @@ function sameProfile(a: string, b: string): boolean {
   return slug(a) === slug(b)
 }
 
-/** Runs the agent's browser steps one after another, pausing like a person would; Stop ends the batch. */
+/** Runs the agent's browser steps one after another, pausing like a person would; Stop or a take-over ends the batch. */
 export async function runBrowserCalls(runId: string, calls: BrowserCall[], deps: BrowserDeps): Promise<BrowserResult[]> {
   stopped = false
+  // A take-over stands until Gio has paused for it (idleBrowser): one made while the
+  // server was thinking still stops the next batch, so the model hears it.
   const results: BrowserResult[] = []
   let halted = false
+  const haltedResult = (call: BrowserCall): BrowserResult =>
+    tookOver
+      ? { id: call.id, ok: false, page: null, error: TOOK_OVER_TEXT, code: 'USER_TOOK_OVER', note: null }
+      : stopped
+        ? { id: call.id, ok: false, page: null, error: STOPPED_TEXT, code: 'STOPPED', note: null }
+        : { id: call.id, ok: false, page: null, error: 'Not run: an earlier step did not go through.', code: 'NOT_RUN', note: null }
   for (const call of calls) {
-    if (halted || stopped) {
-      results.push({ id: call.id, ok: false, page: null, error: stopped ? 'Stopped.' : 'Not run: an earlier step did not go through.', code: stopped ? 'STOPPED' : 'NOT_RUN', note: null })
+    if (halted || stopped || tookOver) {
+      results.push(haltedResult(call))
       continue
     }
     const nextIsProfile = call.name === 'open_page' && pageKindOf(openableUrl(call.input.url) ?? '') === 'profile'
     deps.broadcast({ type: BROWSER_PROGRESS, runId, callId: call.id, text: browserProgress(call, 'pause') })
     await wait(pauseFor(pauseKindFor(call, nextIsProfile)))
-    if (stopped) {
-      results.push({ id: call.id, ok: false, page: null, error: 'Stopped.', code: 'STOPPED', note: null })
+    if (stopped || tookOver) {
+      results.push(haltedResult(call))
       continue
     }
     try {
       const result = await runOne(runId, call, deps)
-      results.push(result)
+      // A take-over during the step: what Gio saw stands, but nothing more runs.
+      results.push(tookOver && result.ok ? { ...result, note: [result.note, TOOK_OVER_TEXT].filter(Boolean).join(' ') } : result)
       if (!result.ok) halted = true
     } catch (err) {
       const code = err instanceof StepError ? err.code : 'STEP_FAILED'
       const text = err instanceof Error ? err.message : String(err)
       results.push({ id: call.id, ok: false, page: null, error: text, code, note: null })
-      if (code === 'TAB_GONE' || code === 'NO_TAB') halted = true
+      if (code === 'TAB_GONE' || code === 'NO_TAB' || code === 'NOT_HERE') halted = true
     }
   }
   deps.broadcast({ type: BROWSER_PROGRESS, runId, callId: null, text: null })
@@ -258,11 +293,23 @@ export function stopBrowser() {
   stopped = true
 }
 
-/** The cursor leaves the page when the conversation is over. */
+/** Stop on the page's brow: halt the batch and tell the panel, which stops the conversation. */
+export function userStopped(deps: BrowserDeps) {
+  stopped = true
+  deps.broadcast({ type: BROWSER_USER_STOP })
+}
+
+/** The recruiter clicked or typed on the page: Gio pauses and the model hears why. */
+export function userTookOver() {
+  tookOver = true
+}
+
+/** The frame and the cursor leave the page when Gio is done, stopped or waiting for you. */
 export async function idleBrowser(deps: BrowserDeps) {
   stopped = true
+  tookOver = false
   const tab = await workTab()
-  if (tab) await deps.askTab(tab.tabId, { type: 'gio.cursor', op: 'hide' })
+  if (tab) await deps.askTab(tab.tabId, { type: 'gio.control', on: false })
 }
 
 export async function showWorkTab(): Promise<boolean> {
@@ -289,4 +336,5 @@ export function watchWorkTab(deps: BrowserDeps) {
       if (stored && stored.tabId === tabId) void announceTab(deps)
     })
   })
+  chrome.tabs.onActivated.addListener(() => void announceTab(deps))
 }

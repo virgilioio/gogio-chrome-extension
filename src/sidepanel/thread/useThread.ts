@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { askWorker, BROWSER_PROGRESS, type BrowserRunResponse } from '@/lib/messages'
-import { isEnded, type AgentResponse, type RunView, type ThreadListResponse, type ThreadSummary } from '@/lib/thread'
+import { askWorker, BROWSER_PROGRESS, BROWSER_USER_STOP, type BrowserRunResponse } from '@/lib/messages'
+import { answerWord, isEnded, type AgentResponse, type RunView, type ThreadListResponse, type ThreadSummary } from '@/lib/thread'
 
 export interface ThreadState {
   /** The conversation on screen, or none yet. */
@@ -35,14 +35,20 @@ function listenToWorker() {
   if (listening || typeof chrome === 'undefined' || !chrome.runtime?.onMessage) return
   listening = true
   chrome.runtime.onMessage.addListener((message: { type?: string; runId?: string; callId?: string | null; text?: string | null }) => {
-    if (!message || message.type !== BROWSER_PROGRESS) return
+    if (!message) return
+    // Stop on the page's brow stops the conversation as the panel's Stop does.
+    if (message.type === BROWSER_USER_STOP) {
+      if (state.thread && !isEnded(state.thread.status)) void stopThread()
+      return
+    }
+    if (message.type !== BROWSER_PROGRESS) return
     if (state.thread && message.runId === state.thread.id) set({ progress: message.text ? { callId: message.callId ?? null, text: message.text } : null })
   })
 }
 
-/** The cursor leaves the page once the conversation is over. */
+/** The frame and cursor leave the page once Gio is done or waits for you. */
 function settle(run: RunView) {
-  if (isEnded(run.status)) void askWorker({ type: 'browser.idle' })
+  if (isEnded(run.status) || run.status === 'waiting') void askWorker({ type: 'browser.idle' })
 }
 
 /**
@@ -163,17 +169,17 @@ async function startThread(text: string, context: Record<string, unknown>, jobs:
 }
 
 /** Yes or No to the question Gio is waiting on. */
-export async function answerQuestion(yes: boolean, text: string | null) {
+export async function answerQuestion(yes: boolean, text: string | null, choice: number | null = null) {
   const run = state.thread
   if (!run || !run.pending || run.pending.kind !== 'ask' || state.busy) return
   const my = ++seq
   const pending = run.pending
   set({
-    thread: { ...run, status: 'running', pending: null, steps: run.steps.map((s) => (s.id === pending.id ? { ...s, state: 'answered', detail: yes ? 'Yes' : 'No' } : s)) },
+    thread: { ...run, status: 'running', pending: null, steps: run.steps.map((s) => (s.id === pending.id ? { ...s, state: 'answered', detail: answerWord(pending, yes, choice) } : s)) },
     busy: true,
     error: null,
   })
-  const res = await askWorker<AgentResponse>({ type: 'agent', action: 'step', body: { run_id: run.id, answer: { id: pending.id, yes, text } } })
+  const res = await askWorker<AgentResponse>({ type: 'agent', action: 'step', body: { run_id: run.id, answer: { id: pending.id, yes, text, choice } } })
   if (my !== seq) return
   if (!res.ok) {
     set({ thread: run, busy: false, error: res.error })

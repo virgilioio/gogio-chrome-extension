@@ -214,6 +214,56 @@ export function browserProgress(call: BrowserCall, phase: 'pause' | 'run' | 'rea
 export function workTabLine(tab: { title: string | null; url: string | null } | null, active: boolean): string | null {
   if (!tab || active) return null
   const kind = pageKindOf(tab.url)
-  const where = kind === 'gio' ? 'Gio' : kind === 'recruiter' ? 'LinkedIn Recruiter' : 'LinkedIn'
+  const where = kind === 'gio' ? 'Gio ATS' : kind === 'recruiter' ? 'LinkedIn Recruiter' : 'LinkedIn'
   return `Gio is working in another tab on ${where}`
 }
+
+/** The brow over the page while Gio is in control. */
+export const BROW_TEXT = 'Gio is working here'
+
+// ---------- safe text (2026-12-18) ----------
+
+/**
+ * At most `max` code units, never ending in half a character: an emoji is two code
+ * units, and half of one made the Claude API refuse a whole conversation.
+ */
+export function cutText(s: string, max: number): string {
+  if (s.length <= max) return s
+  let end = Math.max(0, max)
+  const last = s.charCodeAt(end - 1)
+  if (end > 0 && last >= 0xd800 && last <= 0xdbff) end -= 1
+  return s.slice(0, end)
+}
+
+// ---------- Gio in the recruiter's own tab (2026-12-18) ----------
+
+/**
+ * Whether Gio works in the tab the recruiter is on (LinkedIn, Recruiter, Gio ATS or an empty
+ * new tab) or opens one of its own in front (any other site, so an email being written is
+ * never navigated away from).
+ */
+export function adoptsTab(url: string | null | undefined): boolean {
+  const u = (url ?? '').toLowerCase()
+  if (!u || u === 'about:blank' || u.startsWith('chrome://newtab') || u.startsWith('chrome://new-tab-page')) return true
+  return pageKindOf(u) !== 'other'
+}
+
+/** The address to open first in a new tab Gio makes for itself, before the agent picks one. */
+export const NEW_TAB_URL = 'https://www.linkedin.com/feed/'
+
+const GIO_NAV_LABEL = /^(back|open|view|show|see|more|next|previous|prev|expand|collapse|close|go to|details|overview|tab|página|ver|abrir|volver|mostrar|siguiente|anterior)\b/i
+
+/**
+ * In Gio ATS, Gio browses: links, tabs and navigation buttons. Any other control could change
+ * data (move a candidate, send an email), and those go through Gio's own actions with the
+ * recruiter's say, never a click.
+ */
+export function gioChangesData(role: string, label: string): boolean {
+  if (role === 'link' || role === 'tab' || role === 'searchbox' || role === 'combobox') return false
+  if (role === 'button' || role === 'menuitem' || role === 'element') return !GIO_NAV_LABEL.test(label.trim())
+  return true
+}
+
+/** The words for a Stop or a take-over, which the model reads back as the step's result. */
+export const TOOK_OVER_TEXT = 'The recruiter took over the tab, so Gio paused. Wait for them to tell you to continue.'
+export const STOPPED_TEXT = 'Stopped.'

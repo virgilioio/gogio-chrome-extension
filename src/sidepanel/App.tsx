@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Button } from '@/ui/Button'
 import { Card } from '@/ui/Card'
+import { Plus } from '@/ui/icons'
 import { useAuth } from './useAuth'
 import { pageKind, useActivePage } from './useActivePage'
 import { AccountMenu } from './AccountMenu'
@@ -69,6 +70,22 @@ function EmptyThread() {
   return <div className="h-full" data-empty-thread />
 }
 
+/** The round + beside the clock: a brand new conversation. */
+function NewConversationButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label="New conversation"
+      title="New conversation"
+      onClick={onClick}
+      data-new-conversation
+      className="gio-pressable flex h-8 w-8 items-center justify-center rounded-full text-virgilio-muted hover:bg-[#F1F0EC] hover:text-virgilio-text"
+    >
+      <Plus className="h-[18px] w-[18px]" />
+    </button>
+  )
+}
+
 function Header({ me, onSignOut, extra }: { me?: SignedIn; onSignOut?: () => void; extra?: ReactNode }) {
   return (
     <header className="flex h-14 shrink-0 items-center gap-1 border-b border-virgilio-border bg-virgilio-cream px-4">
@@ -128,7 +145,12 @@ function Chat({ me, onSignOut, tabId, url, title }: ChatProps) {
       <Header
         me={me}
         onSignOut={onSignOut}
-        extra={<RecentMenu recent={state.recent} error={state.recentError} currentId={thread?.id ?? null} onOpen={() => void loadRecent()} onPick={(id) => void open(id)} />}
+        extra={
+          <>
+            <NewConversationButton onClick={fresh} />
+            <RecentMenu recent={state.recent} error={state.recentError} currentId={thread?.id ?? null} onOpen={() => void loadRecent()} onPick={(id) => void open(id)} />
+          </>
+        }
       />
       <ContextStrip
         onProfile={onProfile}
@@ -150,7 +172,7 @@ function Chat({ me, onSignOut, tabId, url, title }: ChatProps) {
           busy={state.busy}
           error={state.error}
           empty={<EmptyThread />}
-          onAnswer={(yes, text) => void answer(yes, text)}
+          onAnswer={(yes, text, choice) => void answer(yes, text, choice)}
           onSend={(send, text) => void answerSend(send, text)}
           onRetry={() => void retry()}
           onListSaved={onListSaved}

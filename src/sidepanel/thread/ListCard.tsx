@@ -80,7 +80,7 @@ export function ListCard({ list, onSaved }: Props) {
           )}
         </div>
         <button type="button" className="shrink-0 text-[12px] font-medium underline-offset-2 hover:underline" onClick={() => void askWorker({ type: 'open', url: list.url })}>
-          Open in Gio
+          {list.source === 'page' ? 'Open on LinkedIn' : 'Open in Gio'}
         </button>
       </div>
 
