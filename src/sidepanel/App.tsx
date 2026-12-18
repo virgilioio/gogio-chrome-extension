@@ -1,11 +1,12 @@
 import { Button } from '@/ui/Button'
 import { Card } from '@/ui/Card'
-import { Eyebrow } from '@/ui/Field'
 import { useAuth } from './useAuth'
 import { pageKind, useActivePage } from './useActivePage'
 import { AccountMenu } from './AccountMenu'
 import { ProfileView } from './profile/ProfileView'
 import type { SignedIn } from '@/lib/messages'
+import { FindBox } from './find/FindBox'
+import { FindResults } from './find/FindResults'
 
 function Header({ me, onSignOut }: { me?: SignedIn; onSignOut?: () => void }) {
   return (
@@ -49,18 +50,16 @@ function SignedOut({ onSignIn, loading, error }: { onSignIn: () => void; loading
 
 function ThisPage({ url }: { url: string | null }) {
   const kind = pageKind(url)
-  const line =
+  const hint =
     kind === 'linkedin_other'
-      ? { head: 'LinkedIn', body: 'Open a profile to see whether they are in Gio and add them to a job.' }
+      ? 'Or open a LinkedIn profile to see whether they are in Gio and add them to a job.'
       : kind === 'gio'
-        ? { head: 'Gio ATS', body: 'You are in Gio. Open a LinkedIn profile to add someone from there.' }
-        : { head: 'This page', body: 'Open a LinkedIn profile to see whether they are in Gio and add them to a job.' }
+        ? 'You are in Gio. Open a LinkedIn profile to add someone from there.'
+        : 'Or open a LinkedIn profile to see whether they are in Gio and add them to a job.'
   return (
-    <div className="gio-arrive p-4">
-      <Card className="p-4">
-        <Eyebrow>{line.head}</Eyebrow>
-        <div className="mt-1 text-[13px]">{line.body}</div>
-      </Card>
+    <div className="gio-arrive space-y-3 p-4">
+      <FindBox hint={hint} />
+      <FindResults />
     </div>
   )
 }

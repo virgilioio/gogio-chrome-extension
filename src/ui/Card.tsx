@@ -1,6 +1,6 @@
-import type { HTMLAttributes } from 'react'
+import { forwardRef, type HTMLAttributes } from 'react'
 
 /** A white card on the cream page, as in the ATS. */
-export function Card({ className = '', ...rest }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={`rounded-xl border border-virgilio-border bg-white shadow-card ${className}`} {...rest} />
-}
+export const Card = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivElement>>(function Card({ className = '', ...rest }, ref) {
+  return <div ref={ref} className={`rounded-xl border border-virgilio-border bg-white shadow-card ${className}`} {...rest} />
+})

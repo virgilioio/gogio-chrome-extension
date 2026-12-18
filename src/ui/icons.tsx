@@ -26,3 +26,7 @@ export const UserIcon = make(['M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2', 'M12 
 export const CalendarClock = make(['M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5', 'M16 2v4', 'M8 2v4', 'M3 10h5', 'M17.5 17.5 16 16.25V14', 'M22 16a6 6 0 1 1-12 0 6 6 0 0 1 12 0'], 'CalendarClock')
 export const LifeBuoy = make(['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20', 'm4.93 4.93 4.24 4.24', 'm14.83 9.17 4.24-4.24', 'm14.83 14.83 4.24 4.24', 'm9.17 14.83-4.24 4.24', 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8'], 'LifeBuoy')
 export const Zap = make(['M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z'], 'Zap')
+export const Search = make(['m21 21-4.34-4.34', 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16'], 'Search')
+export const Sparkles = make(['M9.94 14.53 4 12l5.94-2.53L12.47 4l2.53 5.47L21 12l-6 2.53L12.47 20z', 'M20 3v4', 'M22 5h-4', 'M4 17v2', 'M5 18H3'], 'Sparkles')
+export const ArrowUp = make(['m5 12 7-7 7 7', 'M12 19V5'], 'ArrowUp')
+export const Users = make(['M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2', 'M16 3.128a4 4 0 0 1 0 7.744', 'M22 21v-2a4 4 0 0 0-3-3.87', 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8'], 'Users')

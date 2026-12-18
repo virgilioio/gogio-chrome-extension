@@ -65,7 +65,19 @@ body {
 :focus-visible { outline: 2px solid #6f3ff5; outline-offset: 2px; }
 :focus:not(:focus-visible) { outline: none; }
 
+/* The query pill while a search runs: one soft sweep of light. */
+.gio-sweep::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 20%, rgba(111, 63, 245, 0.08) 50%, transparent 80%);
+  background-size: 200% 100%;
+  animation: gio-shimmer 1.6s linear infinite;
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .gio-sweep::after { animation: none; display: none; }
   .gio-pressable:active:not(:disabled) { transform: none; }
   .gio-arrive { animation-duration: 1ms; }
   .gio-pop, .gio-pop[data-state='closed'] { animation-name: gio-fade-in; }
