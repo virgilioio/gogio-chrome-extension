@@ -3,7 +3,7 @@
 // the thread; the panel shows its turns and steps, answers its questions,
 // saves its lists and reads its replies.
 import type { CandidateView, JobLine, JobOption, LinkedinPerson } from './api.ts'
-import type { BrowserCall } from './browser.ts'
+import type { BrowserCall, SaveOutcome, SaveRow } from './browser.ts'
 import { pageKind, type PageKind } from './pageKind.ts'
 
 export type RunStatus = 'running' | 'waiting' | 'done' | 'stopped' | 'failed'
@@ -483,20 +483,29 @@ export function canSaveRow(row: ListRow): boolean {
   return !!row.candidate_id || !!row.linkedin_url
 }
 
-/** The body chrome-extension-api's add takes for a row. */
-export function addBodyFor(row: ListRow, target: Record<string, unknown>): Record<string, unknown> {
-  if (row.candidate_id) return { candidate_id: row.candidate_id, target }
-  return { person: { name: row.name, linkedin_url: row.linkedin_url, current_title: row.title, current_company: row.company }, target }
+/** What the worker's full save needs of a row. */
+export function saveRowOf(row: ListRow): SaveRow {
+  return { key: row.key, name: row.name, linkedin_url: row.linkedin_url, title: row.title, company: row.company, location: row.location, candidate_id: row.candidate_id }
 }
 
-/** "Saved 5 to Head of Design · Screening" and what did not go through. */
-export function savedText(saved: number, already: number, failed: number, label: string): string {
-  const bits: string[] = []
-  if (saved) bits.push(`Saved ${saved} to ${label}`)
-  if (already) bits.push(`${already} already there`)
-  if (failed) bits.push(`${failed} could not be saved`)
-  if (!bits.length) return `Nothing to save to ${label}`
-  return bits.join(' \u00b7 ')
+/** How many people one save request takes: each is a profile opened at a person's pace. */
+export const SAVE_BATCH = 8
+
+/** The rows in batches the worker finishes one request at a time. */
+export function chunkRows<T>(rows: T[], size = SAVE_BATCH): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < rows.length; i += size) out.push(rows.slice(i, i + size))
+  return out
+}
+
+/** The short word under a row once a save reached it. */
+export function rowOutcomeText(o: SaveOutcome): string {
+  if (o.status === 'failed') return 'Could not be saved'
+  if (o.status === 'not_run') return 'Not saved'
+  const where = o.status === 'already' ? 'Already there' : 'Saved'
+  if (o.resume === 'stored') return `${where} \u00b7 resume from LinkedIn`
+  if (o.resume === 'none') return `${where} \u00b7 no resume`
+  return where
 }
 
 /** "Save 5 to…" */

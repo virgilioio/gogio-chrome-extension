@@ -1,14 +1,18 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Button } from '@/ui/Button'
 import { StatusLine } from '@/ui/Field'
-import { askWorker } from '@/lib/messages'
-import type { AddResponse, AddTarget } from '@/lib/api'
+import { SAVE_PROGRESS, askWorker } from '@/lib/messages'
+import type { AddTarget } from '@/lib/api'
+import { saveSummaryText, type SaveOutcome, type SaveRow } from '@/lib/browser'
+import { Linkedin } from '@/ui/icons'
 import { LANE_LABEL, type FindLane } from '@/lib/find'
-import { addBodyFor, canSaveRow, listCount, orderedRows, placesText, saveLabel, savedText, type ListData } from '@/lib/thread'
+import { canSaveRow, chunkRows, listCount, orderedRows, placesText, rowOutcomeText, saveLabel, saveRowOf, type ListData } from '@/lib/thread'
 import { AddToJob } from '../profile/AddToJob'
 
 interface Props {
   list: ListData
+  /** The conversation the card belongs to: its tab and its limits serve the save. */
+  runId: string
   /** After a save: the words for the thread, so Gio knows. */
   onSaved: (note: string) => void
 }
@@ -19,11 +23,12 @@ function laneWord(lane: string | null): string | null {
 }
 
 /**
- * A shortlist Gio built: the Find search's rows with Gio's picks first and
- * why, checkboxes to choose, Save to a job and stage (a direct call per row,
- * no model), Open in Gio for the whole search.
+ * A shortlist Gio built: the rows with Gio's picks first and why, a LinkedIn
+ * icon to check each one, checkboxes to choose, and Save to a job and stage.
+ * Saving is in full (2026-12-18): each new person's profile is opened, read
+ * and saved with LinkedIn's PDF as their resume, so Gio Fit has what it needs.
  */
-export function ListCard({ list, onSaved }: Props) {
+export function ListCard({ list, runId, onSaved }: Props) {
   const rows = useMemo(() => orderedRows(list), [list])
   const [chosen, setChosen] = useState<Set<string>>(() => {
     const picks = rows.filter((r) => r.picked && canSaveRow(r.row)).map((r) => r.row.key)
@@ -33,6 +38,17 @@ export function ListCard({ list, onSaved }: Props) {
   const [saving, setSaving] = useState(false)
   const [line, setLine] = useState<{ text: string; tone: 'muted' | 'danger' | 'ok' } | null>(null)
   const [showAll, setShowAll] = useState(false)
+  const [progress, setProgress] = useState<string | null>(null)
+  const [stopping, setStopping] = useState(false)
+  const [outcomes, setOutcomes] = useState<Record<string, SaveOutcome>>({})
+
+  useEffect(() => {
+    const onMessage = (m: { type?: string; listId?: string; text?: string | null }) => {
+      if (m?.type === SAVE_PROGRESS && m.listId === list.project_id) setProgress(m.text ?? null)
+    }
+    chrome.runtime.onMessage.addListener(onMessage)
+    return () => chrome.runtime.onMessage.removeListener(onMessage)
+  }, [list.project_id])
 
   const shown = showAll ? rows : rows.slice(0, Math.max(5, rows.filter((r) => r.picked).length))
   const skipped = rows.filter((r) => chosen.has(r.row.key) && !canSaveRow(r.row)).length
@@ -47,23 +63,37 @@ export function ListCard({ list, onSaved }: Props) {
   }
 
   const save = async (target: AddTarget, label: string) => {
-    const toSave = rows.filter((r) => chosen.has(r.row.key) && canSaveRow(r.row))
+    const toSave: SaveRow[] = rows.filter((r) => chosen.has(r.row.key) && canSaveRow(r.row)).map((r) => saveRowOf(r.row))
     setSaving(true)
+    setStopping(false)
     setLine(null)
-    let saved = 0
-    let already = 0
-    let failed = 0
-    for (const r of toSave) {
-      const res = await askWorker<AddResponse>({ type: 'api', action: 'add', body: addBodyFor(r.row, target) })
-      if (!res.ok) failed++
-      else if (res.data.association?.action === 'already_in_job' || (target.kind === 'pool' && res.data.candidate_action === 'updated' && r.row.candidate_id)) already++
-      else saved++
+    const all: SaveOutcome[] = []
+    let reason: string | null = null
+    let failed: string | null = null
+    // A few at a time: each batch is one request the worker finishes on its own.
+    for (const batch of chunkRows(toSave)) {
+      const res = await askWorker<{ outcomes: SaveOutcome[]; reason: string | null }>({ type: 'save.profiles', runId, listId: list.project_id, rows: batch, target, label })
+      if (!res.ok) {
+        failed = res.error
+        break
+      }
+      all.push(...res.data.outcomes)
+      setOutcomes((o) => ({ ...o, ...Object.fromEntries(res.data.outcomes.map((x) => [x.key, x])) }))
+      if (res.data.reason) reason = res.data.reason
+      if (res.data.outcomes.some((x) => x.status === 'not_run')) break
     }
     setSaving(false)
+    setProgress(null)
     setPicking(false)
-    const text = savedText(saved, already, failed, label)
-    setLine({ text, tone: failed && !saved ? 'danger' : 'ok' })
-    onSaved(text)
+    const text = all.length ? saveSummaryText(all, label) : failed ?? `Nothing saved to ${label}`
+    const tone = failed && !all.some((o) => o.status === 'saved' || o.status === 'already') ? 'danger' : all.some((o) => o.status === 'saved') ? 'ok' : 'muted'
+    setLine({ text: [text, reason, failed && all.length ? failed : null].filter(Boolean).join(' \u00b7 '), tone })
+    if (all.length) onSaved(text)
+  }
+
+  const stop = () => {
+    setStopping(true)
+    void askWorker({ type: 'save.stop' })
   }
 
   return (
@@ -107,6 +137,18 @@ export function ListCard({ list, onSaved }: Props) {
                 <span className="flex items-center gap-1.5">
                   <span className="truncate text-[13px] font-medium">{row.name}</span>
                   {picked && <span className="shrink-0 rounded-full bg-[#EDE4FF] px-1.5 text-[10.5px] font-medium text-[#5B21B6]">Pick</span>}
+                  {row.linkedin_url && (
+                    <button
+                      type="button"
+                      aria-label={`Open ${row.name} on LinkedIn`}
+                      title={`Open ${row.name} on LinkedIn`}
+                      data-row-linkedin={row.key}
+                      className="gio-pressable ml-auto flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-virgilio-muted hover:bg-[#F1F0EC] hover:text-[#0A66C2]"
+                      onClick={() => void askWorker({ type: 'open', url: row.linkedin_url! })}
+                    >
+                      <Linkedin className="h-[14px] w-[14px]" />
+                    </button>
+                  )}
                 </span>
                 {(where || row.location) && (
                   <span className="block truncate text-[12px] text-virgilio-muted">{[where, row.location].filter(Boolean).join(' \u00b7 ')}</span>
@@ -116,6 +158,11 @@ export function ListCard({ list, onSaved }: Props) {
                   {row.match_score != null && <span className="tabular-nums">Match {row.match_score}</span>}
                   {row.in_place === false && <span className="text-[#B45309]" data-outside>Outside {placesText(list.places ?? [])}</span>}
                   {!savable && <span>Save from the Find page</span>}
+                  {outcomes[row.key] && (
+                    <span className={outcomes[row.key].status === 'failed' ? 'text-virgilio-danger' : outcomes[row.key].status === 'not_run' ? '' : 'text-[#0B7A52]'} data-row-outcome={row.key}>
+                      {rowOutcomeText(outcomes[row.key])}
+                    </span>
+                  )}
                 </span>
                 {why && <span className="mt-0.5 block text-[12px] leading-[17px]">{why}</span>}
               </span>
@@ -130,7 +177,15 @@ export function ListCard({ list, onSaved }: Props) {
       )}
 
       <div className="border-t border-virgilio-border px-3 pb-2 pt-2">
-        {picking ? (
+        {saving ? (
+          <div className="flex items-center gap-2" data-save-progress>
+            <span className="gio-spinner h-[13px] w-[13px] shrink-0" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate text-[12px] text-virgilio-muted">{stopping ? 'Stopping after this person\u2026' : progress ?? 'Saving\u2026'}</span>
+            <Button variant="secondary" className="h-7 px-2.5 text-[12px]" disabled={stopping} onClick={stop}>
+              Stop
+            </Button>
+          </div>
+        ) : picking ? (
           <AddToJob inJobs={new Set()} busy={saving} onAdd={save} onCancel={() => setPicking(false)} />
         ) : (
           <div className="flex gap-2">

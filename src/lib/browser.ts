@@ -234,6 +234,8 @@ export function browserProgress(call: BrowserCall, phase: 'pause' | 'run' | 'rea
       return 'Sending the connection request\u2026'
     case 'send_message':
       return 'Sending the message\u2026'
+    case 'save_people':
+      return 'Saving people\u2026'
     default:
       return 'Working in the tab\u2026'
   }
@@ -309,3 +311,87 @@ export function gioChangesData(role: string, label: string): boolean {
 /** The words for a Stop or a take-over, which the model reads back as the step's result. */
 export const TOOK_OVER_TEXT = 'The recruiter took over the tab, so Gio paused. Wait for them to tell you to continue.'
 export const STOPPED_TEXT = 'Stopped.'
+
+// ---------- saving people in full (2026-12-18) ----------
+
+/** One person a full save goes through: a list card's row. */
+export interface SaveRow {
+  key: string
+  name: string
+  linkedin_url: string | null
+  title: string | null
+  company: string | null
+  location: string | null
+  candidate_id: string | null
+}
+
+export type SaveTarget = { kind: 'job'; job_id: string; stage_id?: string | null } | { kind: 'pool' }
+
+/** What happened to one person; the server reads the same shape. */
+export interface SaveOutcome {
+  key: string
+  name: string
+  status: 'saved' | 'already' | 'failed' | 'not_run'
+  /** stored: LinkedIn's PDF is now their resume; kept: they had one; none: no PDF came; null: nothing was opened. */
+  resume: 'stored' | 'kept' | 'none' | null
+  browsed: boolean
+  error: string | null
+}
+
+/** Someone not in Gio yet, with a LinkedIn profile to open. */
+export function needsBrowse(row: SaveRow): boolean {
+  return !row.candidate_id && !!row.linkedin_url
+}
+
+/** LinkedIn's (and Recruiter's) Save to PDF in its More menu, in English, Spanish and Portuguese. */
+export const SAVE_PDF_WORDS = /^(save to pdf|save as pdf|download as pdf|download pdf|export to pdf|guardar (como|en) pdf|descargar (como |en )?pdf|salvar (como|em) pdf|baixar (como |em )?pdf)$/
+
+/**
+ * The person a full save stores: what Gio's reader took off their profile, with the
+ * list row filling what it missed, and the row's profile address (the one the list
+ * was built on) always.
+ */
+export function personForSave(row: SaveRow, read: Record<string, unknown> | null): Record<string, unknown> {
+  const fromRow: Record<string, unknown> = {
+    name: row.name,
+    linkedin_url: row.linkedin_url,
+    current_title: row.title,
+    current_company: row.company,
+    location: row.location,
+  }
+  const out: Record<string, unknown> = { ...fromRow }
+  for (const [k, v] of Object.entries(read ?? {})) {
+    const empty = v == null || (typeof v === 'string' && !v.trim()) || (Array.isArray(v) && !v.length)
+    if (!empty) out[k] = v
+  }
+  if (row.linkedin_url) out.linkedin_url = row.linkedin_url
+  if (typeof out.name !== 'string' || !out.name.trim()) out.name = row.name
+  return out
+}
+
+/** The live line while a save runs: "Opening Ana Torres' profile · 2 of 8". */
+export function saveProgressText(phase: 'open' | 'read' | 'pdf' | 'save', name: string, i: number, n: number): string {
+  const who = name.trim() || 'this person'
+  const tail = n > 1 ? ` \u00b7 ${i} of ${n}` : ''
+  if (phase === 'open') return `Opening ${who}'s profile${tail}`
+  if (phase === 'read') return `Reading ${who}'s profile${tail}`
+  if (phase === 'pdf') return `Getting ${who}'s resume from LinkedIn${tail}`
+  return `Saving ${who}${tail}`
+}
+
+/** "Saved 5 to Head of Design · 1 already there · 2 without a resume · 1 could not be saved". */
+export function saveSummaryText(outcomes: SaveOutcome[], label: string): string {
+  const count = (f: (o: SaveOutcome) => boolean) => outcomes.filter(f).length
+  const saved = count((o) => o.status === 'saved')
+  const already = count((o) => o.status === 'already')
+  const failed = count((o) => o.status === 'failed')
+  const notRun = count((o) => o.status === 'not_run')
+  const noResume = count((o) => (o.status === 'saved' || o.status === 'already') && o.resume === 'none')
+  const bits: string[] = []
+  if (saved) bits.push(`Saved ${saved} to ${label}`)
+  if (already) bits.push(`${already} already there`)
+  if (noResume) bits.push(`${noResume} without a resume`)
+  if (failed) bits.push(`${failed} could not be saved`)
+  if (notRun) bits.push(`${notRun} not reached`)
+  return bits.length ? bits.join(' \u00b7 ') : `Nothing saved to ${label}`
+}

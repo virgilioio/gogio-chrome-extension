@@ -1,7 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  addBodyFor,
+  chunkRows,
+  rowOutcomeText,
+  saveRowOf,
   canSaveRow,
   filterJobs,
   insertTag,
@@ -13,7 +15,6 @@ import {
   pendingNeedsYou,
   placesText,
   rowLine,
-  savedText,
   saveLabel,
   searchWords,
   sendCardWords,
@@ -141,10 +142,15 @@ test('list cards: picks first, counts, what can be saved', () => {
   assert.equal(rowLine(list.rows[1]), null)
   assert.equal(canSaveRow(list.rows[0]), true)
   assert.equal(canSaveRow(list.rows[1]), false)
-  assert.deepEqual(addBodyFor(list.rows[0], { kind: 'pool' }), { candidate_id: 'c9', target: { kind: 'pool' } })
-  assert.deepEqual(addBodyFor(list.rows[2], { kind: 'pool' }), { person: { name: 'Mar', linkedin_url: 'https://www.linkedin.com/in/mar/', current_title: 'Lead', current_company: null }, target: { kind: 'pool' } })
-  assert.equal(savedText(5, 1, 0, 'Head of Design \u00b7 Screening'), 'Saved 5 to Head of Design \u00b7 Screening \u00b7 1 already there')
-  assert.equal(savedText(0, 0, 2, 'the talent pool'), '2 could not be saved')
+  assert.deepEqual(saveRowOf(list.rows[0]).candidate_id, 'c9')
+  assert.deepEqual(saveRowOf(list.rows[2]), { key: list.rows[2].key, name: 'Mar', linkedin_url: 'https://www.linkedin.com/in/mar/', title: 'Lead', company: null, location: list.rows[2].location, candidate_id: null })
+  assert.deepEqual(chunkRows([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), [[1, 2, 3, 4, 5, 6, 7, 8], [9, 10]])
+  assert.deepEqual(chunkRows([]), [])
+  const o = { key: 'k', name: 'Ana', browsed: true, error: null }
+  assert.equal(rowOutcomeText({ ...o, status: 'saved', resume: 'stored' }), 'Saved \u00b7 resume from LinkedIn')
+  assert.equal(rowOutcomeText({ ...o, status: 'already', resume: 'kept' }), 'Already there')
+  assert.equal(rowOutcomeText({ ...o, status: 'saved', resume: 'none' }), 'Saved \u00b7 no resume')
+  assert.equal(rowOutcomeText({ ...o, status: 'failed', resume: null }), 'Could not be saved')
   assert.equal(saveLabel(3), 'Save 3 to\u2026')
 })
 

@@ -8,7 +8,7 @@
 // Stop there, or the recruiter clicking or typing on the page, halts the batch.
 import { BROWSER_PROGRESS, BROWSER_TAB, BROWSER_USER_STOP, type WorkTabInfo } from '@/lib/messages'
 import type { PageRead } from '@/lib/pageText'
-import { NEW_TAB_URL, STOPPED_TEXT, TOOK_OVER_TEXT, adoptsTab, browserProgress, openableUrl, pageKindOf, pauseFor, pauseKindFor, type BrowserCall, type BrowserResult, type PageState } from '@/lib/browser'
+import { NEW_TAB_URL, STOPPED_TEXT, TOOK_OVER_TEXT, adoptsTab, browserProgress, needsBrowse, openableUrl, pageKindOf, pauseFor, pauseKindFor, personForSave, saveProgressText, type BrowserCall, type BrowserResult, type PageState, type SaveOutcome, type SaveRow, type SaveTarget } from '@/lib/browser'
 
 const TAB_KEY = 'gio.work.tab'
 const LOAD_TIMEOUT_MS = 25_000
@@ -22,6 +22,12 @@ export interface BrowserDeps {
   ensureContentScript(tabId: number): Promise<void>
   readProfile(page: PageRead): Promise<Record<string, unknown> | null>
   broadcast(message: Record<string, unknown>): void
+  /** One call to chrome-extension-api with the recruiter's token. */
+  api<T>(action: string, body: Record<string, unknown>): Promise<T>
+  /** LinkedIn's PDF caught after `since`, read through the tab; null when none came in time. */
+  waitForPdf(since: number, tabId: number, timeoutMs: number): Promise<{ downloadId: number; filename: string; base64: string } | null>
+  /** Takes the caught PDF out of the recruiter's Downloads once Gio has it. */
+  discardDownload(downloadId: number): Promise<void>
 }
 
 interface StoredTab {
@@ -237,9 +243,100 @@ async function runOne(runId: string, call: BrowserCall, deps: BrowserDeps): Prom
       if (reply.page?.checkpoint) return checkpointResult(call.id, reply.page)
       return { id: call.id, ok: true, page: null, error: null, code: null, note: reply.note }
     }
+    case 'save_people': {
+      const rows = (Array.isArray(call.input.rows) ? call.input.rows : []) as SaveRow[]
+      const target = (call.input.target ?? { kind: 'pool' }) as SaveTarget
+      const outcomes = await saveProfiles(runId, rows, target, deps, (text) => deps.broadcast({ type: BROWSER_PROGRESS, runId, callId: call.id, text }))
+      return { id: call.id, ok: true, page: null, error: null, code: null, note: JSON.stringify({ outcomes }) }
+    }
     default:
       throw new StepError(`Gio does not know the step ${call.name}.`, 'UNKNOWN')
   }
+}
+
+const PDF_WAIT_MS = 25_000
+
+/**
+ * Saving people in full (2026-12-18): for each new person, their profile opened in the
+ * conversation's tab and read whole, LinkedIn's Save to PDF caught as their resume, and the
+ * person saved with both; someone already in Gio is only added. One at a time, at a person's
+ * pace; Stop, a take-over or a security check ends it after the person in hand.
+ */
+export async function saveProfiles(runId: string, rows: SaveRow[], target: SaveTarget, deps: BrowserDeps, progress: (text: string) => void): Promise<SaveOutcome[]> {
+  const out: SaveOutcome[] = []
+  let halt: string | null = null
+  const n = rows.length
+  for (let i = 0; i < n; i++) {
+    const row = rows[i]
+    const base: SaveOutcome = { key: row.key, name: row.name, status: 'not_run', resume: null, browsed: false, error: null }
+    if (!halt && (stopped || tookOver)) halt = tookOver ? TOOK_OVER_TEXT : STOPPED_TEXT
+    if (halt) {
+      out.push({ ...base, error: halt })
+      continue
+    }
+    try {
+      if (!needsBrowse(row)) {
+        progress(saveProgressText('save', row.name, i + 1, n))
+        const res = await deps.api<{ candidate_action: string; association: { action: string } | null; resume?: string }>('add', { candidate_id: row.candidate_id, target })
+        const already = res.association?.action === 'already_in_job' || (target.kind === 'pool' && res.candidate_action === 'updated')
+        out.push({ ...base, status: already ? 'already' : 'saved' })
+        continue
+      }
+      const url = openableUrl(row.linkedin_url)
+      if (!url) {
+        out.push({ ...base, status: 'failed', error: 'Not a LinkedIn profile address.' })
+        continue
+      }
+      progress(saveProgressText('open', row.name, i + 1, n))
+      await wait(pauseFor('action'))
+      if (stopped || tookOver) {
+        halt = tookOver ? TOOK_OVER_TEXT : STOPPED_TEXT
+        out.push({ ...base, error: halt })
+        continue
+      }
+      const tabId = await runTab(runId, deps, url)
+      await navigate(tabId, url, deps)
+      progress(saveProgressText('read', row.name, i + 1, n))
+      const page = await readState(tabId, deps)
+      if (page.checkpoint) {
+        halt = CHECKPOINT_TEXT
+        out.push({ ...base, browsed: true, error: halt })
+        continue
+      }
+      // A person reads a profile before acting on it.
+      await wait(pauseFor('profile'))
+      let pdf: { downloadId: number; filename: string; base64: string } | null = null
+      if (!stopped && !tookOver) {
+        progress(saveProgressText('pdf', row.name, i + 1, n))
+        const since = Date.now()
+        const clicked = await deps.askTab<{ note: string }>(tabId, { type: 'gio.savePdf' })
+        if (clicked?.ok && clicked.note === 'clicked') pdf = await deps.waitForPdf(since, tabId, PDF_WAIT_MS)
+        await takeControl(tabId, deps)
+      }
+      progress(saveProgressText('save', row.name, i + 1, n))
+      const person = personForSave(row, page.kind === 'profile' ? page.person : null)
+      const body: Record<string, unknown> = { person, target }
+      if (pdf) body.resume = { filename: `${row.name} - LinkedIn.pdf`, file_base64: pdf.base64 }
+      try {
+        const res = await deps.api<{ candidate_action: string; association: { action: string } | null; resume?: 'stored' | 'kept' | 'none' }>('add', body)
+        const already = res.association?.action === 'already_in_job' || (target.kind === 'pool' && res.candidate_action === 'updated')
+        out.push({ ...base, status: already ? 'already' : 'saved', browsed: true, resume: res.resume ?? (pdf ? 'stored' : 'none') })
+      } finally {
+        if (pdf) await deps.discardDownload(pdf.downloadId)
+      }
+    } catch (err) {
+      const text = err instanceof Error ? err.message : String(err)
+      out.push({ ...base, status: 'failed', browsed: needsBrowse(row), error: text })
+      if (err instanceof StepError && (err.code === 'TAB_GONE' || err.code === 'NO_TAB' || err.code === 'NOT_HERE')) halt = text
+    }
+  }
+  return out
+}
+
+/** A list card's Save: the same full save, with Stop cleared first like a new batch. */
+export async function saveFromCard(runId: string, rows: SaveRow[], target: SaveTarget, deps: BrowserDeps, progress: (text: string) => void): Promise<SaveOutcome[]> {
+  stopped = false
+  return await saveProfiles(runId, rows, target, deps, progress)
 }
 
 function sameProfile(a: string, b: string): boolean {

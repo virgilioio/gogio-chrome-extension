@@ -84,8 +84,10 @@ export type AddTarget = { kind: 'pool' } | { kind: 'job'; job_id: string; stage_
 export interface AddResponse {
   candidate_id: string
   candidate_action: 'created' | 'updated'
-  association: { id: string; action: 'added' | 'already_in_job'; fit: 'queued' | 'off' | 'closed' | 'has_score' } | null
+  association: { id: string; action: 'added' | 'already_in_job'; fit: 'queued' | 'off' | 'closed' | 'has_score' | 'resume' } | null
   candidate: CandidateView | null
+  /** With a full save: stored (LinkedIn's PDF is their resume now), kept (they had one) or none. */
+  resume?: 'stored' | 'kept' | 'none'
 }
 
 export interface ContactDetailsResponse {

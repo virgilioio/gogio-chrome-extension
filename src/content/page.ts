@@ -9,7 +9,7 @@
 // writes to someone; only the send steps, which carry the recruiter's word,
 // reach Connect and Message, and they send only the text they were given.
 import { MIN_PAGE_TEXT, PROFILE_SECTIONS, assembleText, clean, dropEchoedLines, isFoldLabel, type PageRead } from '@/lib/pageText'
-import { BROW_TEXT, ELEMENTS_MAX, isFilterAction, sameLabel, LABEL_MAX, PAGE_TEXT_MAX, cutText, elementLabel, gioChangesData, isCheckpoint, isSearchField, isWriteLabel, pageKindOf, roleOf, type PageElement, type PageState } from '@/lib/browser'
+import { BROW_TEXT, ELEMENTS_MAX, SAVE_PDF_WORDS, isFilterAction, sameLabel, LABEL_MAX, PAGE_TEXT_MAX, cutText, elementLabel, gioChangesData, isCheckpoint, isSearchField, isWriteLabel, pageKindOf, roleOf, type PageElement, type PageState } from '@/lib/browser'
 
 declare global {
   interface Window {
@@ -30,6 +30,7 @@ type Message =
   | { type: 'gio.cursor'; op: 'show' | 'hide' }
   | { type: 'gio.control'; on: boolean }
   | { type: 'gio.send'; action: 'connect' | 'message'; text: string }
+  | { type: 'gio.savePdf' }
 
 // ---------- the profile reader (phase 1) ----------
 
@@ -648,6 +649,33 @@ async function sendMessage(text: string): Promise<{ note: string }> {
   return { note: 'sent' }
 }
 
+// ---------- LinkedIn's Save to PDF (2026-12-18) ----------
+
+/**
+ * More > Save to PDF on a profile (LinkedIn's or Recruiter's): LinkedIn makes the PDF and
+ * the browser downloads it, where the worker catches it. Answers clicked, no_more (no More
+ * menu) or no_item (the menu has no Save to PDF); it never clicks anything else.
+ */
+async function savePdf(): Promise<{ note: string }> {
+  const kind = pageKindOf(location.href)
+  if (kind !== 'profile' && kind !== 'recruiter') throw new Error('Gio saves a PDF only from a profile page.')
+  const item = () => findControl(SAVE_PDF_WORDS)
+  let el = item()
+  if (!el) {
+    const more = findControl(/^(more|more actions|more profile actions|m[aá]s|m[aá]s acciones|mais|mais a[cç][oõ]es|\u2026)$/)
+    if (!more) return { note: 'no_more' }
+    await press(more)
+    el = await waitFor(item, 3000)
+    if (!el) {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }))
+      return { note: 'no_item' }
+    }
+  }
+  await press(el)
+  await settle(800)
+  return { note: 'clicked' }
+}
+
 // ---------- the handler ----------
 
 async function handle(message: Message): Promise<unknown> {
@@ -679,6 +707,8 @@ async function handle(message: Message): Promise<unknown> {
         hideCursor()
       }
       return { ok: true }
+    case 'gio.savePdf':
+      return { ok: true, ...(await savePdf()) }
     case 'gio.send':
       return { ok: true, ...(message.action === 'connect' ? await sendConnection(message.text) : await sendMessage(message.text)), page: pageState() }
     default:

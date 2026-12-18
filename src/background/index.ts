@@ -3,13 +3,14 @@
 // LinkedIn's Save-to-PDF downloads.
 import { AGENT_URL, API_URL, ATS_URL, SUPABASE_ANON_KEY } from '@/lib/config'
 import {
-  AUTH_CHANGED, BROWSER_PROGRESS, BROWSER_TAB, RESUME_CAUGHT,
+  AUTH_CHANGED, BROWSER_PROGRESS, BROWSER_TAB, RESUME_CAUGHT, SAVE_PROGRESS,
   type AuthState, type BrowserRunResponse, type PendingResume, type SignedIn, type WorkerRequest, type WorkerResponse,
 } from '@/lib/messages'
 import type { PageRead } from '@/lib/pageText'
 import type { LinkedinPerson } from '@/lib/api'
+import { needsBrowse, type SaveOutcome, type SaveRow } from '@/lib/browser'
 import { currentSession, signIn, signOut, SignInCancelled, supabase } from './session'
-import { idleBrowser, runBrowserCalls, showWorkTab, stopBrowser, userStopped, userTookOver, watchWorkTab, workTab, type BrowserDeps } from './browser'
+import { idleBrowser, runBrowserCalls, saveFromCard, showWorkTab, stopBrowser, userStopped, userTookOver, watchWorkTab, workTab, type BrowserDeps } from './browser'
 
 // The toolbar icon opens the side panel (no popup).
 chrome.runtime.onInstalled.addListener(() => {
@@ -143,6 +144,34 @@ const browserDeps: BrowserDeps = {
     return read.person ? { ...read.person, linkedin_url: read.person.linkedin_url ?? page.url } : null
   },
   broadcast,
+  api: (action, body) => callApi(action, body),
+  async waitForPdf(since, tabId, timeoutMs) {
+    const until = Date.now() + timeoutMs
+    while (Date.now() < until) {
+      const p = await pendingResume()
+      if (p && p.at >= since) {
+        const reply = await askTab<{ file: { base64: string; size: number; type: string } }>(p.tabId ?? tabId, { type: 'gio.fetchFile', url: p.url })
+        await chrome.storage.session.remove(PENDING_KEY)
+        if (!reply || !reply.ok) return null
+        return { downloadId: p.downloadId, filename: p.filename, base64: reply.file.base64 }
+      }
+      await new Promise((r) => setTimeout(r, 500))
+    }
+    return null
+  },
+  async discardDownload(downloadId) {
+    // The PDF lives in Gio now; the copy in the recruiter's Downloads would only pile up.
+    try {
+      await chrome.downloads.removeFile(downloadId)
+    } catch {
+      // Already moved or opened by the recruiter: leave it.
+    }
+    try {
+      await chrome.downloads.erase({ id: downloadId })
+    } catch {
+      // Nothing to tidy.
+    }
+  },
 }
 watchWorkTab(browserDeps)
 
@@ -294,6 +323,44 @@ async function handle(request: WorkerRequest): Promise<WorkerResponse> {
     case 'browser.userTookOver':
       userTookOver()
       return { ok: true, data: null }
+    case 'save.profiles': {
+      // The conversation's limits hold for the card's own Save too: the server counts the opens first.
+      const browse = request.rows.filter(needsBrowse).length
+      let allowed = 0
+      let reason: string | null = null
+      if (browse) {
+        try {
+          const r = await callApi<{ allowed: number; reason: string | null }>('save_reserve', { run_id: request.runId, count: browse }, AGENT_URL)
+          allowed = r.allowed
+          reason = r.reason
+        } catch (err) {
+          if (err instanceof GatewayError) return { ok: false, error: err.message, code: err.code }
+          throw err
+        }
+      }
+      let left = allowed
+      const rows: SaveRow[] = []
+      const held: SaveOutcome[] = []
+      for (const row of request.rows) {
+        if (!needsBrowse(row)) rows.push(row)
+        else if (left > 0) {
+          rows.push(row)
+          left -= 1
+        } else held.push({ key: row.key, name: row.name, status: 'not_run', resume: null, browsed: false, error: reason ?? 'The profile limit for now.' })
+      }
+      const total = rows.length
+      let done = 0
+      const outcomes = await saveFromCard(request.runId, rows, request.target, browserDeps, (text) => {
+        broadcast({ type: SAVE_PROGRESS, listId: request.listId, text, done, total })
+      })
+      done = total
+      await idleBrowser(browserDeps)
+      broadcast({ type: SAVE_PROGRESS, listId: request.listId, text: null, done, total })
+      return { ok: true, data: { outcomes: [...outcomes, ...held], reason: held.length ? reason : null } }
+    }
+    case 'save.stop':
+      stopBrowser()
+      return { ok: true, data: null }
     default:
       return { ok: false, error: 'Unknown request.' }
   }
@@ -301,7 +368,7 @@ async function handle(request: WorkerRequest): Promise<WorkerResponse> {
 
 chrome.runtime.onMessage.addListener((message: WorkerRequest | { type: string }, _sender, sendResponse) => {
   if (!message || typeof message !== 'object' || !('type' in message)) return false
-  if (message.type === AUTH_CHANGED || message.type === RESUME_CAUGHT || message.type === BROWSER_PROGRESS || message.type === BROWSER_TAB) return false // our own broadcasts, echoed back
+  if (message.type === AUTH_CHANGED || message.type === RESUME_CAUGHT || message.type === BROWSER_PROGRESS || message.type === BROWSER_TAB || message.type === SAVE_PROGRESS) return false // our own broadcasts, echoed back
   if (typeof message.type === 'string' && message.type.startsWith('gio.')) return false // content-script traffic
   handle(message as WorkerRequest)
     .then(sendResponse)

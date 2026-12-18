@@ -226,7 +226,7 @@ function TurnView({ run, turn, last, busy, error, onAnswer, onSend, onRetry, onL
           )}
           <StepsGroup steps={steps} running={running} progress={last ? progress : null} />
           {lists.map((s) => (
-            <ListCard key={s.id} list={s.data!} onSaved={onListSaved} />
+            <ListCard key={s.id} list={s.data!} runId={run.id} onSaved={onListSaved} />
           ))}
           {last && run.status === 'waiting' && run.pending?.kind === 'ask' && !error && <Question q={run.pending} busy={busy} onAnswer={onAnswer} />}
           {last && run.status === 'waiting' && run.pending?.kind === 'send' && !error && <SendCard key={run.pending.id} p={run.pending} busy={busy} onAnswer={onSend} />}

@@ -1,6 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  needsBrowse,
+  personForSave,
+  saveProgressText,
+  saveSummaryText,
+  SAVE_PDF_WORDS,
   sameLabel,
   adoptsTab,
   cutText,
@@ -185,4 +190,35 @@ test('a filter\'s Show results is no write on a search page; Recruiter\'s own wr
   assert.equal(isFilterAction('Mostrar resultados'), true)
   assert.equal(isFilterAction('Apply'), false)
   assert.equal(isFilterAction('Apply', true), true)
+})
+
+test('a full save: who is opened, the person it stores, its words', () => {
+  const row = { key: 'k1', name: 'Ana Torres', linkedin_url: 'https://www.linkedin.com/in/ana/', title: 'SDR', company: 'Rappi', location: 'Mexico City', candidate_id: null }
+  assert.equal(needsBrowse(row), true)
+  assert.equal(needsBrowse({ ...row, candidate_id: 'c1' }), false)
+  assert.equal(needsBrowse({ ...row, linkedin_url: null }), false)
+  const p = personForSave(row, { name: '', headline: 'Senior SDR', about: 'Ten years in sales', positions: [{ title: 'SDR' }], skills: [], linkedin_url: 'https://www.linkedin.com/in/ana-other/' })
+  assert.equal(p.name, 'Ana Torres')
+  assert.equal(p.headline, 'Senior SDR')
+  assert.equal(p.current_company, 'Rappi')
+  assert.equal(p.linkedin_url, 'https://www.linkedin.com/in/ana/')
+  assert.equal('skills' in p && (p.skills as unknown[]).length, false)
+  assert.deepEqual(personForSave(row, null).current_title, 'SDR')
+  assert.equal(saveProgressText('open', 'Ana Torres', 2, 8), "Opening Ana Torres's profile \u00b7 2 of 8")
+  assert.equal(saveProgressText('pdf', 'Ana', 1, 1), "Getting Ana's resume from LinkedIn")
+  assert.equal(saveProgressText('save', ' ', 1, 1), 'Saving this person')
+  const base = { name: 'x', browsed: true, error: null }
+  assert.equal(
+    saveSummaryText([
+      { ...base, key: 'a', status: 'saved', resume: 'stored' },
+      { ...base, key: 'b', status: 'saved', resume: 'none' },
+      { ...base, key: 'c', status: 'already', resume: 'kept' },
+      { ...base, key: 'd', status: 'failed', resume: null },
+      { ...base, key: 'e', status: 'not_run', resume: null },
+    ], 'SDR \u00b7 Screening'),
+    'Saved 2 to SDR \u00b7 Screening \u00b7 1 already there \u00b7 1 without a resume \u00b7 1 could not be saved \u00b7 1 not reached',
+  )
+  assert.equal(saveSummaryText([], 'the talent pool'), 'Nothing saved to the talent pool')
+  for (const w of ['save to pdf', 'guardar como pdf', 'descargar pdf', 'salvar como pdf', 'baixar pdf']) assert.ok(SAVE_PDF_WORDS.test(w), w)
+  assert.ok(!SAVE_PDF_WORDS.test('save'))
 })

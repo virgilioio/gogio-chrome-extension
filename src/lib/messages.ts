@@ -34,7 +34,7 @@ export interface PendingResume {
   at: number
 }
 
-import type { BrowserCall, BrowserResult } from './browser'
+import type { BrowserCall, BrowserResult, SaveRow, SaveTarget } from './browser'
 
 /** Gio's working tab, as the panel hears about it. */
 export interface WorkTabInfo {
@@ -73,6 +73,10 @@ export type WorkerRequest =
   | { type: 'browser.userStop' }
   /** From the page: the recruiter clicked or typed on the page while Gio worked. */
   | { type: 'browser.userTookOver' }
+  /** A list card's Save: each new person's profile opened, read and saved with LinkedIn's PDF as the resume. */
+  | { type: 'save.profiles'; runId: string; listId: string; rows: SaveRow[]; target: SaveTarget; label: string }
+  /** Stop a list card's save after the person in hand. */
+  | { type: 'save.stop' }
 
 export interface BrowserRunResponse {
   results: BrowserResult[]
@@ -104,5 +108,7 @@ export const RESUME_CAUGHT = 'gio.resume.caught'
 export const BROWSER_PROGRESS = 'gio.browser.progress'
 /** Fired by the worker when the working tab appears, moves or closes: { tab: WorkTabInfo | null }. */
 export const BROWSER_TAB = 'gio.browser.tab'
+/** Fired by the worker while a list card saves people in full: { listId, text, done, total }. */
+export const SAVE_PROGRESS = 'gio.save.progress'
 /** Fired by the worker when the recruiter pressed Stop on the page: the panel stops the conversation. */
 export const BROWSER_USER_STOP = 'gio.browser.userStop'
