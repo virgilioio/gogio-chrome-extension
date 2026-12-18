@@ -1,28 +1,27 @@
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Button } from '@/ui/Button'
 import { Card } from '@/ui/Card'
+import { GioGlyph } from '@/ui/GioGlyph'
 import { useAuth } from './useAuth'
 import { pageKind, useActivePage } from './useActivePage'
 import { AccountMenu } from './AccountMenu'
-import { ProfileView } from './profile/ProfileView'
 import type { SignedIn } from '@/lib/messages'
-import { FindBox } from './find/FindBox'
-import { FindResults } from './find/FindResults'
-import { AgentCard } from './agent/AgentCard'
+import type { CandidateView, LinkedinPerson } from '@/lib/api'
+import { pageContext, suggestions, type TurnJob } from '@/lib/thread'
+import { useProfile } from './profile/useProfile'
+import { useThread } from './thread/useThread'
+import { ContextStrip } from './thread/ContextStrip'
+import { Conversation } from './thread/Conversation'
+import { Composer } from './thread/Composer'
+import { RecentMenu } from './thread/RecentMenu'
 
-function Header({ me, onSignOut }: { me?: SignedIn; onSignOut?: () => void }) {
-  return (
-    <header className="flex h-14 items-center gap-3 border-b border-virgilio-border bg-virgilio-cream px-4">
-      <img src="/brand/gio-helper-wordmark-black.svg" alt="Gio Helper" className="h-6 w-auto" draggable={false} />
-      <span className="flex-1" />
-      {me && onSignOut && <AccountMenu me={me} onSignOut={onSignOut} />}
-    </header>
-  )
-}
+const FIT_POLL_MS = 6000
+const FIT_POLL_LIMIT_MS = 5 * 60_000
 
 function Skeleton() {
   return (
     <div className="space-y-3 p-4" aria-busy="true" aria-label="Loading">
-      <div className="gio-shimmer h-[72px] rounded-xl" />
+      <div className="gio-shimmer h-[40px] rounded-xl" />
       <div className="gio-shimmer h-[112px] rounded-xl" />
     </div>
   )
@@ -49,23 +48,6 @@ function SignedOut({ onSignIn, loading, error }: { onSignIn: () => void; loading
   )
 }
 
-function ThisPage({ url }: { url: string | null }) {
-  const kind = pageKind(url)
-  const hint =
-    kind === 'linkedin_other'
-      ? 'Or open a LinkedIn profile to see whether they are in Gio and add them to a job.'
-      : kind === 'gio'
-        ? 'You are in Gio. Open a LinkedIn profile to add someone from there.'
-        : 'Or open a LinkedIn profile to see whether they are in Gio and add them to a job.'
-  return (
-    <div className="gio-arrive space-y-3 p-4">
-      <FindBox hint={hint} />
-      <AgentCard person={null} candidate={null} url={null} onProfile={false} />
-      <FindResults />
-    </div>
-  )
-}
-
 function Notice({ title, body, action }: { title: string; body: string; action?: { label: string; onClick: () => void } }) {
   return (
     <div className="gio-arrive p-4">
@@ -82,12 +64,127 @@ function Notice({ title, body, action }: { title: string; body: string; action?:
   )
 }
 
+function EmptyThread({ onProfile, name }: { onProfile: boolean; name: string | null }) {
+  return (
+    <div className="gio-arrive flex h-full flex-col items-center justify-center px-6 py-10 text-center" data-empty-thread>
+      <GioGlyph size={28} />
+      <h1 className="mt-4 font-poppins text-[17px] font-semibold tracking-[-0.02em]">
+        {onProfile && name ? `Ask Gio about ${name}` : 'Ask Gio'}
+        <span className="text-lilac">.</span>
+      </h1>
+      <p className="mt-1 max-w-[280px] text-[13px] text-virgilio-muted">
+        {onProfile
+          ? 'Gio knows this profile and your jobs. Tag a job with @ to give it the whole pipeline.'
+          : 'Find people, build shortlists and save them to a job. Tag a job with @ to give Gio the whole pipeline.'}
+      </p>
+    </div>
+  )
+}
+
+function Header({ me, onSignOut, extra }: { me?: SignedIn; onSignOut?: () => void; extra?: ReactNode }) {
+  return (
+    <header className="flex h-14 shrink-0 items-center gap-1 border-b border-virgilio-border bg-virgilio-cream px-4">
+      <img src="/brand/gio-helper-wordmark-black.svg" alt="Gio Helper" className="h-6 w-auto" draggable={false} />
+      <span className="flex-1" />
+      {extra}
+      {me && onSignOut && <AccountMenu me={me} onSignOut={onSignOut} />}
+    </header>
+  )
+}
+
+interface ChatProps {
+  me: SignedIn
+  onSignOut: () => void
+  tabId: number | null
+  url: string | null
+  title: string | null
+}
+
+/** The chat: the strip, the conversation and the composer. */
+function Chat({ me, onSignOut, tabId, url, title }: ChatProps) {
+  const onProfile = pageKind(url) === 'linkedin_profile'
+  const { key, entry, reread, setCandidate, refreshCandidate } = useProfile(tabId, onProfile ? url : null)
+  const { state, send, answer, stop, retry, note, fresh, open, loadRecent } = useThread()
+  const [stripOpen, setStripOpen] = useState(false)
+
+  const read = entry?.read ?? null
+  const lookup = entry?.lookup ?? null
+  const person: LinkedinPerson | null = onProfile && read?.phase === 'ready' ? read.person : null
+  const candidate: CandidateView | null = onProfile && lookup?.phase === 'ready' ? lookup.candidate : null
+
+  // Follow Gio Fit and the résumé read while something is in flight.
+  const inFlight = !!candidate && (candidate.jobs.some((j) => j.fit_state === 'queued') || candidate.enrichment_status === 'processing')
+  useEffect(() => {
+    if (!inFlight) return
+    const started = Date.now()
+    const t = setInterval(() => {
+      if (Date.now() - started > FIT_POLL_LIMIT_MS) return
+      void refreshCandidate()
+    }, FIT_POLL_MS)
+    return () => clearInterval(t)
+  }, [inFlight, refreshCandidate])
+
+  const context = useCallback(() => pageContext(url, title, person, candidate), [url, title, person, candidate])
+  const chips = useMemo(() => suggestions({ onProfile, person, candidate }), [onProfile, person, candidate])
+
+  const thread = state.thread
+  const working = state.busy || thread?.status === 'running' || !!state.starting
+  const name = person?.name ?? candidate?.name ?? null
+  const first = name?.trim().split(/\s+/)[0] ?? null
+
+  const onSend = (text: string, jobs: TurnJob[]) => void send(text, context(), jobs)
+  const onListSaved = (text: string) => void note(text)
+
+  return (
+    <>
+      <Header
+        me={me}
+        onSignOut={onSignOut}
+        extra={<RecentMenu recent={state.recent} error={state.recentError} currentId={thread?.id ?? null} onOpen={() => void loadRecent()} onPick={(id) => void open(id)} />}
+      />
+      <ContextStrip
+        onProfile={onProfile}
+        url={url}
+        title={title}
+        profileKey={key}
+        read={read}
+        lookup={lookup}
+        open={stripOpen}
+        onOpenChange={setStripOpen}
+        onReread={reread}
+        setCandidate={setCandidate}
+        refreshCandidate={refreshCandidate}
+      />
+      <div className="min-h-0 flex-1 overflow-y-auto" data-conversation>
+        <Conversation
+          run={thread}
+          starting={state.starting}
+          busy={state.busy}
+          error={state.error}
+          empty={<EmptyThread onProfile={onProfile} name={first} />}
+          onAnswer={(yes, text) => void answer(yes, text)}
+          onRetry={() => void retry()}
+          onListSaved={onListSaved}
+        />
+      </div>
+      <Composer
+        working={working}
+        placeholder={thread?.pending && thread.status === 'waiting' ? 'Answer, or say something else…' : onProfile && first ? `Ask Gio about ${first}, or @ a job…` : 'Ask Gio, or @ a job…'}
+        suggestions={thread || state.starting ? [] : chips}
+        onSend={onSend}
+        onStop={() => void stop()}
+        onNewThread={fresh}
+        onAttachResume={candidate ? () => setStripOpen(true) : null}
+      />
+    </>
+  )
+}
+
 export default function App() {
   const { auth, signingIn, signInError, signIn, signOut, refresh } = useAuth()
   const page = useActivePage()
 
   const me = auth.kind === 'ready' && auth.status === 'signed_in' ? auth.me : undefined
-  const kind = pageKind(page.url)
 
   let body: JSX.Element
   if (auth.kind === 'loading') body = <Skeleton />
@@ -101,13 +198,18 @@ export default function App() {
         action={{ label: 'Sign out', onClick: () => void signOut() }}
       />
     )
-  else if (kind === 'linkedin_profile') body = <ProfileView tabId={page.tabId} url={page.url} title={page.title} />
-  else body = <ThisPage url={page.url} />
+  else if (me) {
+    return (
+      <div className="flex h-full flex-col bg-virgilio-cream">
+        <Chat me={me} onSignOut={() => void signOut()} tabId={page.tabId} url={page.url} title={page.title} />
+      </div>
+    )
+  } else body = <Skeleton />
 
   return (
-    <div className="flex min-h-full flex-col bg-virgilio-cream">
-      <Header me={me} onSignOut={() => void signOut()} />
-      <main className="flex-1">{body}</main>
+    <div className="flex h-full flex-col bg-virgilio-cream">
+      <Header />
+      <main className="flex min-h-0 flex-1 flex-col">{body}</main>
     </div>
   )
 }

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { pageKind } from '../src/sidepanel/useActivePage.ts'
+import { pageKind } from '../src/lib/pageKind.ts'
 
 test('LinkedIn profiles and the rest of LinkedIn', () => {
   assert.equal(pageKind('https://www.linkedin.com/in/priya-raman/'), 'linkedin_profile')

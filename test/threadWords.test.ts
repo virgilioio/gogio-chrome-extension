@@ -1,0 +1,140 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  addBodyFor,
+  canSaveRow,
+  filterJobs,
+  insertTag,
+  listCount,
+  orderedRows,
+  pageContext,
+  pageLine,
+  pageNowKind,
+  rowLine,
+  savedText,
+  saveLabel,
+  searchWords,
+  stepsOfTurn,
+  stripChip,
+  suggestions,
+  tagQuery,
+  tagsInText,
+  whenText,
+  workingLine,
+  yesLabel,
+  type ListData,
+  type Step,
+} from '../src/lib/thread.ts'
+import type { CandidateView } from '../src/lib/api.ts'
+
+const candidate = (jobs: CandidateView['jobs']): CandidateView => ({
+  id: 'c1', name: 'Priya Raman', email: null, phone: null, linkedin_url: null, title: null, company: null, location: null,
+  apollo_collected_at: null, has_provider_id: false, enrichment_status: null, resume: null, can_find_contact_details: false, url: '/candidates/c1', jobs,
+})
+const job = (over: Partial<CandidateView['jobs'][number]> = {}): CandidateView['jobs'][number] => ({
+  association_id: 'a1', job_id: 'j1', job_title: 'Head of Design', job_code: 'VG-7K3P', job_status: 'open', stage_name: 'Screening', status: 'active', fit_score: 78, fit_at: null, fit_state: 'scored', ...over,
+})
+
+test('the strip chip says where they are in Gio', () => {
+  assert.equal(stripChip('looking', null).text, 'Checking Gio\u2026')
+  assert.deepEqual(stripChip('ready', null), { text: 'Not in Gio yet', tone: 'out' })
+  assert.equal(stripChip('ready', candidate([])).text, 'In Gio \u00b7 talent pool')
+  assert.equal(stripChip('ready', candidate([job()])).text, 'In Gio \u00b7 Head of Design (VG-7K3P) \u00b7 Screening \u00b7 Gio Fit 78')
+  assert.equal(stripChip('ready', candidate([job({ fit_state: 'queued', fit_score: null })])).text, 'In Gio \u00b7 Head of Design (VG-7K3P) \u00b7 Screening \u00b7 Gio Fit scoring')
+  assert.equal(stripChip('ready', candidate([job({ status: 'rejected' })])).text, 'In Gio \u00b7 Head of Design (VG-7K3P) \u00b7 Rejected \u00b7 Gio Fit 78')
+  assert.equal(stripChip('ready', candidate([job(), job({ job_id: 'j2', job_title: 'Designer' })])).text, 'In Gio \u00b7 2 jobs')
+})
+
+test('the page in a line and as the server hears it', () => {
+  assert.equal(pageNowKind('https://www.linkedin.com/search/results/people/?keywords=designer%20mexico'), 'search')
+  assert.equal(pageNowKind('https://www.linkedin.com/feed/'), 'linkedin')
+  assert.equal(pageNowKind('https://www.linkedin.com/in/priya/'), 'profile')
+  assert.equal(pageNowKind(null), 'none')
+  assert.equal(searchWords('https://www.linkedin.com/search/results/people/?keywords=designer%20mexico'), 'designer mexico')
+  assert.equal(pageLine('https://www.linkedin.com/search/results/people/?keywords=designer%20mexico', null), 'LinkedIn search \u00b7 designer mexico')
+  assert.equal(pageLine('https://www.linkedin.com/feed/', '(3) Feed | LinkedIn'), 'LinkedIn \u00b7 Feed')
+  assert.equal(pageLine('https://app.gogio.io/jobs', null), 'Gio ATS')
+  assert.equal(pageLine('https://example.com/x', null), 'example.com')
+  assert.equal(pageLine(null, null), 'No page open')
+  const ctx = pageContext('https://www.linkedin.com/search/results/people/?keywords=cto', 'Search | LinkedIn', null, null)
+  assert.deepEqual(ctx, { page_kind: 'search', page_title: 'cto' })
+  const prof = pageContext('https://www.linkedin.com/in/priya/', 'Priya | LinkedIn', null, candidate([]))
+  assert.deepEqual(prof, { page_kind: 'profile', candidate_id: 'c1', linkedin_url: 'https://www.linkedin.com/in/priya/' })
+})
+
+test('@ opens a tag only at a word start and closes on a space-free query', () => {
+  assert.deepEqual(tagQuery('Add them to @head', 17), { start: 12, query: 'head' })
+  assert.deepEqual(tagQuery('@', 1), { start: 0, query: '' })
+  assert.equal(tagQuery('mail me at allan@virgilio', 25), null)
+  assert.equal(tagQuery('@head of design\nand more', 24), null)
+  assert.equal(tagQuery('no tag here', 11), null)
+})
+
+test('the picker filters by title, client or Job ID and the tag goes in place', () => {
+  const jobs = [
+    { id: 'j1', title: 'Head of Design', job_code: 'VG-7K3P', client: 'Clera', scoring: true },
+    { id: 'j2', title: 'Android Engineer', job_code: 'VG-2AB4', client: 'Kavak', scoring: true },
+  ]
+  assert.deepEqual(filterJobs(jobs, 'kav').map((j) => j.id), ['j2'])
+  assert.deepEqual(filterJobs(jobs, '7k3').map((j) => j.id), ['j1'])
+  assert.equal(filterJobs(jobs, '').length, 2)
+  assert.deepEqual(insertTag('Add them to @head', 12, 17, jobs[0]), { text: 'Add them to @Head of Design ', caret: 28 })
+  const tags = [{ id: 'j1', title: 'Head of Design', job_code: 'VG-7K3P' }, { id: 'j2', title: 'Android Engineer', job_code: null }]
+  assert.deepEqual(tagsInText('Who fits @Head of Design today?', tags).map((t) => t.id), ['j1'])
+})
+
+test('steps group by turn and the folded line counts the work', () => {
+  const steps: Step[] = [
+    { id: 's1', kind: 'tool', label: 'a', detail: null, state: 'done', at: 't', turn: 1 },
+    { id: 's2', kind: 'list', label: 'b', detail: null, state: 'done', at: 't', turn: 1 },
+    { id: 's3', kind: 'tool', label: 'c', detail: null, state: 'running', at: 't', turn: 2 },
+  ]
+  assert.deepEqual(stepsOfTurn(steps, 1).map((s) => s.id), ['s1', 's2'])
+  assert.equal(workingLine(stepsOfTurn(steps, 1), false), '1 step')
+  assert.equal(workingLine(stepsOfTurn(steps, 2), true), 'Working \u00b7 1 step')
+  assert.equal(workingLine([], true), 'Working')
+})
+
+test('yes labels and when', () => {
+  assert.equal(yesLabel({ id: 'q', question: '', detail: null, permission: 'credits', count: 3 }), 'Yes, spend 3 credits')
+  assert.equal(yesLabel({ id: 'q', question: '', detail: null, permission: 'add', count: 4 }), 'Yes, add 4 more')
+  assert.equal(yesLabel({ id: 'q', question: '', detail: null, permission: 'none', count: null }), 'Yes')
+  const now = new Date('2026-12-18T20:00:00')
+  assert.equal(whenText('2026-12-18T19:58:30', now), '2m ago')
+  assert.equal(whenText('2026-12-18T17:00:00', now), '3h ago')
+  assert.equal(whenText('2026-12-17T09:00:00', now), 'Yesterday')
+  assert.equal(whenText('2026-12-15T09:00:00', now), 'Dec 15')
+})
+
+test('list cards: picks first, counts, what can be saved', () => {
+  const list: ListData = {
+    project_id: 'p1', name: 'Like Priya', url: '/find/p1', counts: { gio: 2, pdl: 1, apollo: 39, total: 42 },
+    rows: [
+      { key: 'a', name: 'Ana', title: 'Designer', company: 'Kavak', location: 'CDMX', lane: 'gio', candidate_id: 'c9', linkedin_url: null, match_score: 80 },
+      { key: 'b', name: 'Luis', title: null, company: null, location: null, lane: 'apollo', candidate_id: null, linkedin_url: null, match_score: null },
+      { key: 'c', name: 'Mar', title: 'Lead', company: null, location: 'GDL', lane: 'pdl', candidate_id: null, linkedin_url: 'https://www.linkedin.com/in/mar/', match_score: null },
+    ],
+    title: 'Top picks', picks: [{ key: 'c', why: 'Fintech lead' }, { key: 'zzz', why: 'gone' }],
+  }
+  assert.equal(listCount(list), '1 picked of 42 found')
+  assert.equal(listCount({ ...list, picks: null }), '3 of 42 found')
+  assert.equal(listCount({ ...list, counts: { gio: 0, pdl: 0, apollo: 0, total: 0 } }), 'Nobody found')
+  assert.deepEqual(orderedRows(list).map((r) => `${r.row.key}${r.picked ? '*' : ''}`), ['c*', 'a', 'b'])
+  assert.equal(rowLine(list.rows[0]), 'Designer at Kavak \u00b7 CDMX')
+  assert.equal(rowLine(list.rows[1]), null)
+  assert.equal(canSaveRow(list.rows[0]), true)
+  assert.equal(canSaveRow(list.rows[1]), false)
+  assert.deepEqual(addBodyFor(list.rows[0], { kind: 'pool' }), { candidate_id: 'c9', target: { kind: 'pool' } })
+  assert.deepEqual(addBodyFor(list.rows[2], { kind: 'pool' }), { person: { name: 'Mar', linkedin_url: 'https://www.linkedin.com/in/mar/', current_title: 'Lead', current_company: null }, target: { kind: 'pool' } })
+  assert.equal(savedText(5, 1, 0, 'Head of Design \u00b7 Screening'), 'Saved 5 to Head of Design \u00b7 Screening \u00b7 1 already there')
+  assert.equal(savedText(0, 0, 2, 'the talent pool'), '2 could not be saved')
+  assert.equal(saveLabel(3), 'Save 3 to\u2026')
+})
+
+test('suggestions follow the situation', () => {
+  const person = { name: 'Priya Raman' } as unknown as Parameters<typeof suggestions>[0]['person']
+  assert.deepEqual(suggestions({ onProfile: true, person, candidate: null }), ['Add Priya to the right job', 'Add Priya to the talent pool', "Find Priya's contact details"])
+  assert.equal(suggestions({ onProfile: true, person, candidate: candidate([job()]) })[0], "Check Priya's Gio Fit and suggest the next step")
+  assert.equal(suggestions({ onProfile: true, person, candidate: candidate([]) })[0], 'Add Priya to the right job')
+  assert.equal(suggestions({ onProfile: false, person: null, candidate: null }).length, 3)
+})

@@ -1,0 +1,393 @@
+// The conversation with Gio (the chat shell, 2026-12-18): what a thread looks
+// like to the panel and the words around it. The server (helper-agent) owns
+// the thread; the panel shows its turns and steps, answers its questions,
+// saves its lists and reads its replies.
+import type { CandidateView, JobLine, JobOption, LinkedinPerson } from './api.ts'
+import { pageKind, type PageKind } from './pageKind.ts'
+
+export type RunStatus = 'running' | 'waiting' | 'done' | 'stopped' | 'failed'
+export type StepKind = 'tool' | 'note' | 'ask' | 'report' | 'list'
+export type StepState = 'running' | 'done' | 'failed' | 'waiting' | 'answered'
+
+export interface ListRow {
+  key: string
+  name: string
+  title: string | null
+  company: string | null
+  location: string | null
+  lane: string | null
+  candidate_id: string | null
+  linkedin_url: string | null
+  match_score: number | null
+}
+
+export interface ListPick {
+  key: string
+  why: string | null
+}
+
+export interface ListData {
+  project_id: string
+  name: string
+  url: string
+  counts: { gio: number; pdl: number; apollo: number; total: number }
+  rows: ListRow[]
+  title: string | null
+  picks: ListPick[] | null
+}
+
+export interface Step {
+  id: string
+  kind: StepKind
+  label: string
+  detail: string | null
+  state: StepState
+  at: string
+  turn: number
+  data?: ListData
+}
+
+export interface TurnJob {
+  id: string
+  title: string
+  job_code: string | null
+}
+
+export interface Turn {
+  n: number
+  text: string
+  jobs: TurnJob[]
+  at: string
+  reply: string | null
+}
+
+export interface AgentQuestion {
+  id: string
+  question: string
+  detail: string | null
+  permission: 'add' | 'credits' | 'none'
+  count: number | null
+}
+
+export interface RunView {
+  id: string
+  title: string
+  goal: string
+  status: RunStatus
+  turns: Turn[]
+  steps: Step[]
+  pending: AgentQuestion | null
+  report: string | null
+  error: string | null
+  usage: { turns: number; tokens: number; adds: number; lookups: number }
+  created_at: string
+  updated_at: string | null
+  finished_at: string | null
+}
+
+export interface ThreadSummary {
+  id: string
+  title: string
+  status: RunStatus
+  messages: number
+  created_at: string
+  updated_at: string | null
+}
+
+export interface AgentResponse {
+  run: RunView
+  continue: boolean
+}
+
+export interface ThreadListResponse {
+  threads: ThreadSummary[]
+  left: number
+}
+
+// ---------- the page, as the server hears it ----------
+
+export type PageNowKind = 'profile' | 'search' | 'linkedin' | 'gio' | 'other' | 'none'
+
+export function pageNowKind(url: string | null): PageNowKind {
+  const kind: PageKind = pageKind(url)
+  if (kind === 'linkedin_profile') return 'profile'
+  if (kind === 'linkedin_other') {
+    try {
+      return new URL(url ?? '').pathname.startsWith('/search/') ? 'search' : 'linkedin'
+    } catch {
+      return 'linkedin'
+    }
+  }
+  if (kind === 'gio') return 'gio'
+  if (kind === 'other') return 'other'
+  return 'none'
+}
+
+/** "designer mexico": the words of a LinkedIn search, from its address. */
+export function searchWords(url: string | null): string | null {
+  if (!url) return null
+  try {
+    const u = new URL(url)
+    const q = u.searchParams.get('keywords') ?? u.searchParams.get('q')
+    return q && q.trim() ? q.trim().slice(0, 80) : null
+  } catch {
+    return null
+  }
+}
+
+/** What goes with every message: the profile read, who they are in Gio, what kind of page. */
+export function pageContext(url: string | null, title: string | null, person: LinkedinPerson | null, candidate: CandidateView | null): Record<string, unknown> {
+  const kind = pageNowKind(url)
+  const ctx: Record<string, unknown> = { page_kind: kind }
+  if (person) ctx.person = person
+  if (candidate) ctx.candidate_id = candidate.id
+  if (kind === 'profile' && url) ctx.linkedin_url = url
+  const words = kind === 'search' ? searchWords(url) : null
+  if (words) ctx.page_title = words
+  else if (title && kind !== 'profile') ctx.page_title = title.replace(/\s*[|–-]\s*LinkedIn\s*$/i, '').slice(0, 120)
+  return ctx
+}
+
+// ---------- the strip ----------
+
+/** The one chip on a profile: where they are in Gio, or not yet. */
+export function stripChip(lookup: 'looking' | 'error' | 'ready', candidate: CandidateView | null): { text: string; tone: 'muted' | 'in' | 'out' } {
+  if (lookup === 'looking') return { text: 'Checking Gio\u2026', tone: 'muted' }
+  if (lookup === 'error') return { text: 'Could not check Gio', tone: 'muted' }
+  if (!candidate) return { text: 'Not in Gio yet', tone: 'out' }
+  const live = candidate.jobs.filter((j) => (j.status ?? 'active') === 'active' && j.job_status !== 'closed')
+  const job: JobLine | undefined = live[0] ?? candidate.jobs[0]
+  if (!job) return { text: 'In Gio \u00b7 talent pool', tone: 'in' }
+  if (candidate.jobs.length > 1) return { text: `In Gio \u00b7 ${candidate.jobs.length} jobs`, tone: 'in' }
+  const bits = ['In Gio', `${job.job_title}${job.job_code ? ` (${job.job_code})` : ''}`]
+  const state = statusWord(job.status) ?? job.stage_name
+  if (state) bits.push(state)
+  if (job.fit_state === 'queued') bits.push('Gio Fit scoring')
+  else if (job.fit_score != null) bits.push(`Gio Fit ${job.fit_score}`)
+  return { text: bits.join(' \u00b7 '), tone: 'in' }
+}
+
+export function statusWord(s: string | null): string | null {
+  switch ((s ?? '').toLowerCase()) {
+    case 'rejected':
+      return 'Rejected'
+    case 'withdrawn':
+      return 'Withdrawn'
+    case 'hired':
+      return 'Hired'
+    case 'offer':
+      return 'Offer'
+    default:
+      return null
+  }
+}
+
+/** The strip's line off a profile: the page in a few words. */
+export function pageLine(url: string | null, title: string | null): string {
+  const kind = pageNowKind(url)
+  if (kind === 'search') {
+    const words = searchWords(url)
+    return words ? `LinkedIn search \u00b7 ${words}` : 'LinkedIn search'
+  }
+  if (kind === 'linkedin') {
+    const t = (title ?? '').replace(/^\(\d+\)\s*/, '').replace(/\s*[|–-]\s*LinkedIn\s*$/i, '').trim()
+    return t && t.toLowerCase() !== 'linkedin' ? `LinkedIn \u00b7 ${t.slice(0, 60)}` : 'LinkedIn'
+  }
+  if (kind === 'gio') return 'Gio ATS'
+  if (kind === 'other') {
+    try {
+      return new URL(url ?? '').hostname.replace(/^www\./, '')
+    } catch {
+      return 'This page'
+    }
+  }
+  return 'No page open'
+}
+
+// ---------- @job tags ----------
+
+/** The text after an "@" the caret is in, when it opens a tag; null otherwise. */
+export function tagQuery(text: string, caret: number): { start: number; query: string } | null {
+  const before = text.slice(0, caret)
+  const at = before.lastIndexOf('@')
+  if (at < 0) return null
+  if (at > 0 && !/\s/.test(before[at - 1])) return null
+  const query = before.slice(at + 1)
+  if (/\n/.test(query) || query.length > 60) return null
+  return { start: at, query }
+}
+
+/** Open jobs that match what was typed after the "@": title, client or Job ID. */
+export function filterJobs(jobs: JobOption[], query: string, limit = 8): JobOption[] {
+  const q = query.trim().toLowerCase()
+  const list = !q
+    ? jobs
+    : jobs.filter((j) => `${j.title} ${j.client ?? ''} ${j.job_code ?? ''}`.toLowerCase().includes(q))
+  return list.slice(0, limit)
+}
+
+export function tagText(job: Pick<JobOption, 'title'>): string {
+  return `@${job.title}`
+}
+
+/** Puts the tag in place of "@query" and says where the caret goes. */
+export function insertTag(text: string, start: number, caret: number, job: Pick<JobOption, 'title'>): { text: string; caret: number } {
+  const tag = tagText(job) + ' '
+  const next = text.slice(0, start) + tag + text.slice(caret)
+  return { text: next, caret: start + tag.length }
+}
+
+/** The tags still in the text when it's sent (a tag typed over is gone). */
+export function tagsInText(text: string, tags: TurnJob[]): TurnJob[] {
+  const seen = new Set<string>()
+  return tags.filter((t) => {
+    if (seen.has(t.id) || !text.includes(`@${t.title}`)) return false
+    seen.add(t.id)
+    return true
+  })
+}
+
+/** The message as plain text, tags kept as "@Title". */
+export function sendText(text: string): string {
+  return text.replace(/[ \t]+\n/g, '\n').trim()
+}
+
+// ---------- turns and steps ----------
+
+export function stepsOfTurn(steps: Step[], n: number): Step[] {
+  return steps.filter((s) => s.turn === n)
+}
+
+/** The folded line over a turn's steps. */
+export function workingLine(steps: Step[], running: boolean): string {
+  const shown = steps.filter((s) => s.kind !== 'list' && s.kind !== 'note')
+  const n = shown.length
+  if (running) return n ? `Working \u00b7 ${n} step${n === 1 ? '' : 's'}` : 'Working'
+  return `${n} step${n === 1 ? '' : 's'}`
+}
+
+export function isEnded(status: RunStatus): boolean {
+  return status === 'done' || status === 'stopped' || status === 'failed'
+}
+
+/** The words under a reply that ended a turn. */
+export function turnFooter(run: RunView, turn: Turn): string | null {
+  const last = run.turns[run.turns.length - 1]?.n === turn.n
+  if (!last) return null
+  if (run.status === 'stopped') return 'Stopped'
+  if (run.status === 'failed') return null
+  return null
+}
+
+export function yesLabel(q: AgentQuestion): string {
+  if (q.permission === 'credits') return q.count && q.count > 1 ? `Yes, spend ${q.count} credits` : 'Yes, spend credits'
+  if (q.permission === 'add') return q.count && q.count > 1 ? `Yes, add ${q.count} more` : 'Yes'
+  return 'Yes'
+}
+
+/** "2h ago", "Yesterday", "Dec 16" for the recent list. */
+export function whenText(iso: string | null, now = new Date()): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const diff = now.getTime() - d.getTime()
+  const min = Math.round(diff / 60000)
+  if (min < 1) return 'Just now'
+  if (min < 60) return `${min}m ago`
+  const h = Math.round(min / 60)
+  if (h < 24 && d.getDate() === now.getDate()) return `${h}h ago`
+  const yesterday = new Date(now)
+  yesterday.setDate(now.getDate() - 1)
+  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday'
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+}
+
+// ---------- lists ----------
+
+export function rowLine(row: ListRow): string | null {
+  const where = [row.title, row.company].filter(Boolean).join(' at ')
+  const sub = [where, row.location].filter(Boolean).join(' \u00b7 ')
+  return sub || null
+}
+
+/** "5 picked of 42 found" / "10 of 42 found" / "Nobody found". */
+export function listCount(list: ListData): string {
+  const total = list.counts.total
+  if (!total) return 'Nobody found'
+  const keys = new Set(list.rows.map((r) => r.key))
+  const picked = (list.picks ?? []).filter((p) => keys.has(p.key)).length
+  if (picked) return `${picked} picked of ${total} found`
+  return `${Math.min(list.rows.length, total)} of ${total} found`
+}
+
+/** Picks first, in Gio's order, then the rest as the search ranked them. */
+export function orderedRows(list: ListData): Array<{ row: ListRow; why: string | null; picked: boolean }> {
+  const picks = list.picks ?? []
+  const byKey = new Map(list.rows.map((r) => [r.key, r]))
+  const out: Array<{ row: ListRow; why: string | null; picked: boolean }> = []
+  const used = new Set<string>()
+  for (const p of picks) {
+    const row = byKey.get(p.key)
+    if (!row || used.has(p.key)) continue
+    used.add(p.key)
+    out.push({ row, why: p.why, picked: true })
+  }
+  for (const row of list.rows) {
+    if (used.has(row.key)) continue
+    used.add(row.key)
+    out.push({ row, why: null, picked: false })
+  }
+  return out
+}
+
+/** Whether the panel can save this row itself: someone in Gio or someone with a LinkedIn address. */
+export function canSaveRow(row: ListRow): boolean {
+  return !!row.candidate_id || !!row.linkedin_url
+}
+
+/** The body chrome-extension-api's add takes for a row. */
+export function addBodyFor(row: ListRow, target: Record<string, unknown>): Record<string, unknown> {
+  if (row.candidate_id) return { candidate_id: row.candidate_id, target }
+  return { person: { name: row.name, linkedin_url: row.linkedin_url, current_title: row.title, current_company: row.company }, target }
+}
+
+/** "Saved 5 to Head of Design · Screening" and what did not go through. */
+export function savedText(saved: number, already: number, failed: number, label: string): string {
+  const bits: string[] = []
+  if (saved) bits.push(`Saved ${saved} to ${label}`)
+  if (already) bits.push(`${already} already there`)
+  if (failed) bits.push(`${failed} could not be saved`)
+  if (!bits.length) return `Nothing to save to ${label}`
+  return bits.join(' \u00b7 ')
+}
+
+/** "Save 5 to…" */
+export function saveLabel(n: number): string {
+  return n ? `Save ${n} to\u2026` : 'Save to\u2026'
+}
+
+// ---------- suggestions ----------
+
+export interface SuggestionInput {
+  onProfile: boolean
+  person: LinkedinPerson | null
+  candidate: CandidateView | null
+}
+
+/** The chips over an empty composer, by situation. "@job" stays for the recruiter to fill. */
+export function suggestions(input: SuggestionInput): string[] {
+  const first = (input.person?.name ?? input.candidate?.name ?? '').trim().split(/\s+/)[0] || null
+  const them = first ?? 'them'
+  if (input.onProfile) {
+    if (input.candidate) {
+      const inJob = input.candidate.jobs.length > 0
+      return [
+        inJob ? `Check ${them}'s Gio Fit and suggest the next step` : `Add ${them} to the right job`,
+        `Find five people like ${them}`,
+        `Draft a note to ${them} about @`,
+      ]
+    }
+    return [`Add ${them} to the right job`, `Add ${them} to the talent pool`, `Find ${them}'s contact details`]
+  }
+  return ['Find senior Android engineers in Mexico for @', 'Who in @ is waiting on me?', 'Build a shortlist of five for @']
+}

@@ -1,27 +1,12 @@
 import { useEffect, useState } from 'react'
+import { pageKind, type PageKind } from '../lib/pageKind'
+
+export { pageKind, type PageKind }
 
 export interface ActivePage {
   tabId: number | null
   url: string | null
   title: string | null
-}
-
-/** What LinkedIn page this is, if any. */
-export type PageKind = 'linkedin_profile' | 'linkedin_other' | 'gio' | 'other' | 'none'
-
-export function pageKind(url: string | null): PageKind {
-  if (!url) return 'none'
-  try {
-    const u = new URL(url)
-    const host = u.hostname.replace(/^www\./, '')
-    if (host === 'linkedin.com' || host.endsWith('.linkedin.com')) {
-      return /^\/in\/[^/]+\/?/.test(u.pathname) ? 'linkedin_profile' : 'linkedin_other'
-    }
-    if (host === 'app.gogio.io') return 'gio'
-    return 'other'
-  } catch {
-    return 'none'
-  }
 }
 
 /** The tab the panel sits beside, kept current as it navigates or the person switches tabs. */
