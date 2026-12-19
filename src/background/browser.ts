@@ -22,6 +22,8 @@ export interface BrowserDeps {
   ensureContentScript(tabId: number): Promise<void>
   readProfile(page: PageRead): Promise<Record<string, unknown> | null>
   broadcast(message: Record<string, unknown>): void
+  /** Keeps the account's connection note limit the invite box showed (300 with Premium, 200 without). */
+  rememberNoteLimit?(limit: number): Promise<void>
   /** One call to chrome-extension-api with the recruiter's token. */
   api<T>(action: string, body: Record<string, unknown>): Promise<T>
   /** LinkedIn's PDF caught after `since`, read through the tab; null when none came in time. */
@@ -238,8 +240,9 @@ async function runOne(runId: string, call: BrowserCall, deps: BrowserDeps): Prom
       if (want && tab?.url && pageKindOf(tab.url) === 'profile' && !sameProfile(tab.url, want)) {
         await navigate(tabId, want, deps)
       }
-      const reply = await deps.askTab<{ note: string; page: PageState }>(tabId, { type: 'gio.send', action, text })
+      const reply = await deps.askTab<{ note: string; page: PageState; limit?: number }>(tabId, { type: 'gio.send', action, text })
       needReply(reply)
+      if (reply.ok && typeof reply.limit === 'number') await deps.rememberNoteLimit?.(reply.limit)
       if (reply.page?.checkpoint) return checkpointResult(call.id, reply.page)
       return { id: call.id, ok: true, page: null, error: null, code: null, note: reply.note }
     }

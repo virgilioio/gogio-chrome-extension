@@ -17,6 +17,7 @@
   --input-ring: 0 0 0 3px rgba(13, 13, 9, 0.08);
   --input-border-focus: #3a3d48;
   --color-danger: #c2372b;
+  --dur-toast: 400ms;
 }
 
 html, body, #root { height: 100%; }
@@ -74,6 +75,44 @@ body {
   background-size: 200% 100%;
   animation: gio-shimmer 1.6s linear infinite;
   pointer-events: none;
+}
+
+/* Gio ATS's toast (CLAUDE.md s2): ink, opal, 12px radius; rises 8px in over --dur-toast and
+   sinks out faster; transitions so a replacement never restarts from zero. */
+.gio-toast {
+  background: #0d0d09;
+  color: #fffcf9;
+  border-radius: 12px;
+  padding: 10px 12px;
+  box-shadow: 0 12px 32px -8px rgba(13, 13, 9, 0.4);
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  transition: opacity var(--dur-toast) ease, transform var(--dur-toast) ease;
+}
+@starting-style { .gio-toast { opacity: 0; transform: translateY(8px); } }
+.gio-toast[data-leaving] { opacity: 0; transform: translateY(8px); transition-duration: 200ms; }
+.gio-toast-button {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: transparent;
+  color: #fffcf9;
+  border: 1px solid rgb(255 252 249 / 0.2);
+  font-family: Poppins, ui-sans-serif, system-ui, sans-serif;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color var(--dur-hover) ease, transform var(--dur-press) var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) { .gio-toast-button:hover { background: rgb(255 252 249 / 0.1); } }
+.gio-toast-button:active:not(:focus-visible) { transform: scale(0.97); }
+
+@media (prefers-reduced-motion: reduce) {
+  .gio-toast, .gio-toast[data-leaving] { transform: none; }
+  @starting-style { .gio-toast { transform: none; } }
+  .gio-toast-button:active:not(:focus-visible) { transform: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

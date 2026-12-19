@@ -5,8 +5,9 @@ import { SAVE_PROGRESS, askWorker } from '@/lib/messages'
 import type { AddTarget } from '@/lib/api'
 import { saveSummaryText, type SaveOutcome, type SaveRow } from '@/lib/browser'
 import { Linkedin } from '@/ui/icons'
+import { showToast } from '@/ui/Toast'
 import { LANE_LABEL, type FindLane } from '@/lib/find'
-import { canSaveRow, chunkRows, listCount, orderedRows, placesText, rowOutcomeText, saveLabel, saveRowOf, type ListData } from '@/lib/thread'
+import { addedToastText, alreadyToastText, canSaveRow, chunkRows, toastLabel, listCount, orderedRows, placesText, rowOutcomeText, saveLabel, saveRowOf, type ListData } from '@/lib/thread'
 import { AddToJob } from '../profile/AddToJob'
 
 interface Props {
@@ -89,6 +90,12 @@ export function ListCard({ list, runId, onSaved }: Props) {
     const tone = failed && !all.some((o) => o.status === 'saved' || o.status === 'already') ? 'danger' : all.some((o) => o.status === 'saved') ? 'ok' : 'muted'
     setLine({ text: [text, reason, failed && all.length ? failed : null].filter(Boolean).join(' \u00b7 '), tone })
     if (all.length) onSaved(text)
+    const saved = all.filter((o) => o.status === 'saved')
+    const where = toastLabel(target, label)
+    const jobId = target.kind === 'job' ? target.job_id : null
+    const action = jobId ? { label: 'Open job', onClick: () => void askWorker({ type: 'open', url: `/jobs/${jobId}` }) } : undefined
+    if (saved.length) showToast({ text: addedToastText(saved.length, saved.map((o) => o.name), where), action })
+    else if (all.some((o) => o.status === 'already')) showToast({ text: alreadyToastText(where), action })
   }
 
   const stop = () => {

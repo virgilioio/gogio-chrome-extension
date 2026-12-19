@@ -109,6 +109,8 @@ export const BROWSER_PROGRESS = 'gio.browser.progress'
 /** Fired by the worker when the working tab appears, moves or closes: { tab: WorkTabInfo | null }. */
 export const BROWSER_TAB = 'gio.browser.tab'
 /** Fired by the worker while a list card saves people in full: { listId, text, done, total }. */
+/** The account's LinkedIn note limit the invite box last showed, kept in chrome.storage.local. */
+export const NOTE_LIMIT_KEY = 'gio.noteLimit'
 export const SAVE_PROGRESS = 'gio.save.progress'
 /** Fired by the worker when the recruiter pressed Stop on the page: the panel stops the conversation. */
 export const BROWSER_USER_STOP = 'gio.browser.userStop'

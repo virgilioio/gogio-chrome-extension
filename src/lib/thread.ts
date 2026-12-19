@@ -58,6 +58,16 @@ export interface Step {
   at: string
   turn: number
   data?: ListData
+  /** People Gio saved in this step: the "added to Gio ATS" toast. */
+  added?: StepAdded
+}
+
+export interface StepAdded {
+  count: number
+  names: string[]
+  /** The job's title, or "Talent pool". */
+  label: string
+  job_id: string | null
 }
 
 export interface TurnJob {
@@ -118,8 +128,10 @@ export interface PendingSend {
   person_name: string | null
   linkedin_url: string | null
   text: string
-  /** LinkedIn's limit for this kind of text (200 for a connection note). */
+  /** The longest the note can be: this account's LinkedIn box (300 with Premium, 200 without), or a message's. */
   max: number
+  /** The template version Gio drafted with ("Version C · Link to Motive's market"). */
+  version?: string | null
 }
 
 export type PendingView = AgentQuestion | PendingBrowser | PendingSend
@@ -393,7 +405,7 @@ export function yesLabel(q: AgentQuestion): string {
 export function sendCardWords(p: PendingSend): { title: string; button: string; hint: string; placeholder: string } {
   const who = p.person_name ?? 'this person'
   if (p.action === 'connect') {
-    return { title: `Connection request to ${who}`, button: 'Send request', hint: `LinkedIn allows ${p.max} characters in a note.`, placeholder: 'Your note' }
+    return { title: `Connection request to ${who}`, button: 'Send request', hint: p.version ?? `Your LinkedIn takes ${p.max} characters in a note.`, placeholder: 'Your note' }
   }
   return { title: `Message to ${who}`, button: 'Send message', hint: 'Sent from your LinkedIn, as you.', placeholder: 'Your message' }
 }
@@ -506,6 +518,28 @@ export function rowOutcomeText(o: SaveOutcome): string {
   if (o.resume === 'stored') return `${where} \u00b7 resume from LinkedIn`
   if (o.resume === 'none') return `${where} \u00b7 no resume`
   return where
+}
+
+/** The job's name in a save label ("Head of Design · Screening" is Head of Design); a pool save is "Talent pool". */
+export function toastLabel(target: { kind: string }, label: string): string {
+  if (target.kind !== 'job') return 'Talent pool'
+  return label.split(' \u00b7 ')[0].trim() || label
+}
+
+/** "Ana Torres added to Gio ATS · Head of Design", "3 added to Gio ATS · Head of Design". */
+export function addedToastText(count: number, names: string[], label: string): string {
+  const who = count === 1 && names[0]?.trim() ? names[0].trim() : String(count)
+  return `${who} added to Gio ATS \u00b7 ${label}`
+}
+
+/** When a save added nobody new: "Already in Gio ATS · Head of Design". */
+export function alreadyToastText(label: string): string {
+  return `Already in Gio ATS \u00b7 ${label}`
+}
+
+/** The steps that saved people and are new since the panel last looked: each gets one toast. */
+export function newAddedSteps(steps: Step[], seen: Set<string>): Step[] {
+  return steps.filter((s) => s.added && s.added.count > 0 && s.state === 'done' && !seen.has(s.id))
 }
 
 /** "Save 5 to…" */

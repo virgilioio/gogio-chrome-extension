@@ -1,6 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  addedToastText,
+  alreadyToastText,
+  newAddedSteps,
+  toastLabel,
   chunkRows,
   rowOutcomeText,
   saveRowOf,
@@ -177,7 +181,9 @@ test('tags are split out of the text, longest title first, at word starts only',
 
 test('the send card: words, counter and who needs you', () => {
   const connect = { kind: 'send' as const, id: 's1', action: 'connect' as const, person_name: 'Priya Raman', linkedin_url: 'https://www.linkedin.com/in/priya', text: 'Hi Priya', max: 200 }
-  assert.deepEqual(sendCardWords(connect), { title: 'Connection request to Priya Raman', button: 'Send request', hint: 'LinkedIn allows 200 characters in a note.', placeholder: 'Your note' })
+  assert.deepEqual(sendCardWords(connect), { title: 'Connection request to Priya Raman', button: 'Send request', hint: 'Your LinkedIn takes 200 characters in a note.', placeholder: 'Your note' })
+  assert.equal(sendCardWords({ ...connect, max: 300, version: 'Version C \u00b7 Link to the market' }).hint, 'Version C \u00b7 Link to the market')
+  assert.deepEqual(sendCounter('x'.repeat(268), 300), { text: '268 / 300', over: false })
   const message = { ...connect, action: 'message' as const, person_name: null, max: 1900 }
   assert.equal(sendCardWords(message).title, 'Message to this person')
   assert.equal(sendCardWords(message).button, 'Send message')
@@ -195,4 +201,21 @@ test('a choice answers with the row picked; a list read off LinkedIn says so', (
   assert.equal(answerWord({ ...q, options: null }, true, null), 'Yes')
   const list = { project_id: 'page_1', name: 'x', url: 'https://www.linkedin.com/search/results/people/', counts: { gio: 0, pdl: 0, apollo: 0, total: 3 }, rows: [], title: null, picks: [{ key: 'p1', why: 'y' }], source: 'page' as const }
   assert.equal(listCount(list), '3 people from LinkedIn \u00b7 1 picked')
+})
+
+test('the added toast: words, the job name, and only new saves', () => {
+  assert.equal(addedToastText(1, ['Ana Torres'], 'Senior Android Engineer'), 'Ana Torres added to Gio ATS \u00b7 Senior Android Engineer')
+  assert.equal(addedToastText(3, ['Ana', 'Luis', 'Diego'], 'Senior Android Engineer'), '3 added to Gio ATS \u00b7 Senior Android Engineer')
+  assert.equal(addedToastText(1, [], 'Talent pool'), '1 added to Gio ATS \u00b7 Talent pool')
+  assert.equal(alreadyToastText('Head of Design'), 'Already in Gio ATS \u00b7 Head of Design')
+  assert.equal(toastLabel({ kind: 'job' }, 'Head of Design \u00b7 Screening'), 'Head of Design')
+  assert.equal(toastLabel({ kind: 'pool' }, 'the talent pool'), 'Talent pool')
+  const step = (id: string, extra: Record<string, unknown>) => ({ id, kind: 'tool' as const, label: 'x', detail: null, state: 'done' as const, at: 't', turn: 1, ...extra })
+  const steps = [
+    step('a', { added: { count: 2, names: ['A', 'B'], label: 'Job', job_id: 'j' } }),
+    step('b', {}),
+    step('c', { added: { count: 1, names: ['C'], label: 'Talent pool', job_id: null } }),
+    step('d', { state: 'running', added: { count: 1, names: ['D'], label: 'Job', job_id: 'j' } }),
+  ]
+  assert.deepEqual(newAddedSteps(steps, new Set(['a'])).map((s) => s.id), ['c'])
 })

@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '@/ui/Button'
 import { GioGlyph } from '@/ui/GioGlyph'
 import { Markdown } from '@/ui/Markdown'
 import { Check, ChevronDown, MousePointer, Send } from '@/ui/icons'
-import { COMPOSE_EVENT, foldedSteps, isEnded, planOf, sendCardWords, sendCounter, stepsOfTurn, tagSegments, workingLine, yesLabel, type AgentQuestion, type PendingSend, type RunView, type Step, type Turn } from '@/lib/thread'
+import { COMPOSE_EVENT, addedToastText, foldedSteps, newAddedSteps, isEnded, planOf, sendCardWords, sendCounter, stepsOfTurn, tagSegments, workingLine, yesLabel, type AgentQuestion, type PendingSend, type RunView, type Step, type Turn } from '@/lib/thread'
 import { ListCard } from './ListCard'
+import { showToast } from '@/ui/Toast'
+import { askWorker } from '@/lib/messages'
 
 function Glyph({ step }: { step: Step }) {
   if (step.state === 'running' && step.kind === 'browser') return <MousePointer className="h-3 w-3 text-virgilio-purple" />
@@ -139,6 +141,14 @@ function Question({ q, busy, onAnswer }: { q: AgentQuestion; busy: boolean; onAn
  */
 function SendCard({ p, busy, onAnswer }: { p: PendingSend; busy: boolean; onAnswer: (send: boolean, text: string | null) => void }) {
   const [text, setText] = useState(p.text)
+  const box = useRef<HTMLTextAreaElement>(null)
+  // The whole note shows, so it can be read before it goes: the box grows to its text (up to 240px, then scrolls).
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight + 2, 240)}px`
+  }, [text])
   const words = sendCardWords(p)
   const counter = sendCounter(text, p.max)
   const empty = !text.trim()
@@ -149,11 +159,12 @@ function SendCard({ p, busy, onAnswer }: { p: PendingSend; busy: boolean; onAnsw
         <span className="min-w-0 truncate">{words.title}</span>
       </div>
       <textarea
+        ref={box}
         value={text}
         onChange={(e) => setText(e.target.value)}
         aria-label={words.placeholder}
         placeholder={words.placeholder}
-        rows={Math.min(8, Math.max(3, text.split('\n').length + 1))}
+        rows={3}
         className="mt-2 w-full resize-none rounded-lg border border-virgilio-border bg-white px-2.5 py-2 text-[14px] leading-[21px] text-virgilio-text placeholder:text-[#8A8F9E] focus:border-[var(--input-border-focus)] focus:shadow-[var(--input-ring)] focus:outline-none"
       />
       <div className="mt-1 flex items-center justify-between gap-2 text-[11px] leading-[16px] text-virgilio-muted">
@@ -269,6 +280,25 @@ export function Conversation({ run, starting, busy, error, empty, onAnswer, onSe
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' })
   }, [count, lastReply, run?.status])
+
+  // Gio's own saves get the same toast as the card's: only steps that finish while you watch,
+  // never the ones already there when a conversation opens.
+  const seen = useRef<{ runId: string | null; ids: Set<string> }>({ runId: null, ids: new Set() })
+  useEffect(() => {
+    if (!run) return
+    if (seen.current.runId !== run.id) {
+      // A conversation started a moment ago is live; one opened from the list is history.
+      const live = Date.now() - Date.parse(run.created_at) < 2 * 60_000
+      seen.current = { runId: run.id, ids: new Set(live ? [] : run.steps.filter((st) => st.added).map((st) => st.id)) }
+      if (!live) return
+    }
+    const fresh = newAddedSteps(run.steps, seen.current.ids)
+    for (const st of fresh) seen.current.ids.add(st.id)
+    const last = fresh[fresh.length - 1]
+    if (!last?.added) return
+    const { count: n, names, label, job_id } = last.added
+    showToast({ text: addedToastText(n, names, label), action: job_id ? { label: 'Open job', onClick: () => void askWorker({ type: 'open', url: `/jobs/${job_id}` }) } : undefined })
+  }, [run])
 
   if (!run && !starting) return empty
 

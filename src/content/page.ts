@@ -565,7 +565,20 @@ async function press(el: HTMLElement) {
  * typed and checked character for character, Send. Only on a profile page;
  * answers what happened instead of guessing.
  */
-async function sendConnection(note: string): Promise<{ note: string }> {
+/**
+ * LinkedIn's note limit as the box shows it: its maxlength, else the "0/300" counter in the
+ * dialog; 300 with Premium, 200 without. Null when the page says neither.
+ */
+function noteBoxLimit(box: HTMLTextAreaElement, dialog: ParentNode): number | null {
+  const attr = Number(box.getAttribute('maxlength'))
+  if (Number.isInteger(attr) && attr >= 100 && attr <= 400) return attr
+  const text = dialog instanceof HTMLElement ? dialog.innerText : ''
+  const m = /\b\d{1,3}\s*\/\s*(\d{3})\b/.exec(text)
+  const n = m ? Number(m[1]) : NaN
+  return n >= 100 && n <= 400 ? n : null
+}
+
+async function sendConnection(note: string): Promise<{ note: string; limit?: number }> {
   if (pageKindOf(location.href) !== 'profile') throw new Error('Gio connects only from a profile page.')
   const pendingBtn = findControl(/^(pending|pendiente|pendente)$/)
   if (pendingBtn) return { note: 'pending' }
@@ -599,8 +612,13 @@ async function sendConnection(note: string): Promise<{ note: string }> {
     if (!box) return { note: 'no_button' }
   }
   // LinkedIn's own limit; the box's maxlength only stops typing, never a value set by script.
-  const limit = Number(box.getAttribute('maxlength')) || 200
-  if (note.length > limit) return { note: 'text_mismatch' }
+  // Too long goes back with the limit, so Gio rewrites shorter and remembers this account's box.
+  const seen = noteBoxLimit(box, openDialog() ?? dialog)
+  const limit = seen ?? 300
+  if (note.length > limit) {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }))
+    return { note: `too_long:${limit}`, limit }
+  }
   await cursorTo(box)
   box.focus()
   setNativeValue(box, note)
@@ -612,7 +630,7 @@ async function sendConnection(note: string): Promise<{ note: string }> {
   if (/without/i.test(norm(send.innerText))) return { note: 'no_button' }
   await press(send)
   await settle(1200)
-  return { note: 'sent' }
+  return seen ? { note: 'sent', limit: seen } : { note: 'sent' }
 }
 
 /**

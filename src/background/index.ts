@@ -3,7 +3,7 @@
 // LinkedIn's Save-to-PDF downloads.
 import { AGENT_URL, API_URL, ATS_URL, SUPABASE_ANON_KEY } from '@/lib/config'
 import {
-  AUTH_CHANGED, BROWSER_PROGRESS, BROWSER_TAB, RESUME_CAUGHT, SAVE_PROGRESS,
+  AUTH_CHANGED, BROWSER_PROGRESS, BROWSER_TAB, NOTE_LIMIT_KEY, RESUME_CAUGHT, SAVE_PROGRESS,
   type AuthState, type BrowserRunResponse, type PendingResume, type SignedIn, type WorkerRequest, type WorkerResponse,
 } from '@/lib/messages'
 import type { PageRead } from '@/lib/pageText'
@@ -145,6 +145,9 @@ const browserDeps: BrowserDeps = {
   },
   broadcast,
   api: (action, body) => callApi(action, body),
+  async rememberNoteLimit(limit) {
+    await chrome.storage.local.set({ [NOTE_LIMIT_KEY]: limit })
+  },
   async waitForPdf(since, tabId, timeoutMs) {
     const until = Date.now() + timeoutMs
     while (Date.now() < until) {

@@ -5,7 +5,8 @@ import { ChevronDown } from '@/ui/icons'
 import { askWorker } from '@/lib/messages'
 import { fitLabel, placeLine, roleLine, type AddResponse, type AddTarget, type CandidateView, type JobLine, type LinkedinPerson } from '@/lib/api'
 import { titleName } from '@/lib/pageText'
-import { pageLine, statusWord, stripChip } from '@/lib/thread'
+import { addedToastText, alreadyToastText, pageLine, statusWord, stripChip, toastLabel } from '@/lib/thread'
+import { showToast } from '@/ui/Toast'
 import { AddToJob } from '../profile/AddToJob'
 import { ContactDetailsRow } from '../profile/ContactDetailsRow'
 import { ResumeCard } from '../profile/ResumeCard'
@@ -124,6 +125,11 @@ export function ContextStrip({ onProfile, url, title, profileKey, read, lookup, 
     const { association, candidate_action } = res.data
     setCandidate(res.data.candidate)
     setMode('idle')
+    const where = toastLabel(target, label)
+    const jobId = target.kind === 'job' ? target.job_id : null
+    const action = jobId ? { label: 'Open job', onClick: () => void askWorker({ type: 'open', url: `/jobs/${jobId}` }) } : undefined
+    const added = target.kind === 'pool' ? candidate_action === 'created' : association?.action !== 'already_in_job'
+    showToast({ text: added ? addedToastText(1, [res.data.candidate?.name ?? name], where) : alreadyToastText(where), action })
     if (target.kind === 'pool') {
       setLine({ text: candidate_action === 'created' ? 'Added to the talent pool.' : 'Already in Gio. Their profile was refreshed from LinkedIn.', tone: 'ok' })
     } else if (association?.action === 'already_in_job') {
