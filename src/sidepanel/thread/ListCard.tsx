@@ -3,11 +3,12 @@ import { Button } from '@/ui/Button'
 import { StatusLine } from '@/ui/Field'
 import { SAVE_PROGRESS, askWorker } from '@/lib/messages'
 import type { AddTarget } from '@/lib/api'
-import { saveSummaryText, type SaveOutcome, type SaveRow } from '@/lib/browser'
+import { linkedinUrl, saveSummaryText, type SaveOutcome, type SaveRow } from '@/lib/browser'
 import { Linkedin } from '@/ui/icons'
+import { GioGlyph } from '@/ui/GioGlyph'
 import { showToast } from '@/ui/Toast'
 import { LANE_LABEL, type FindLane } from '@/lib/find'
-import { addedToastText, alreadyToastText, canSaveRow, chunkRows, toastLabel, listCount, orderedRows, placesText, rowOutcomeText, saveLabel, saveRowOf, type ListData } from '@/lib/thread'
+import { addedToastText, alreadyToastText, canSaveRow, chunkRows, defaultChosen, toastLabel, listCount, orderedRows, placesText, rowLaneText, rowOpenTarget, rowOutcomeText, saveLabel, saveRowOf, type ListData } from '@/lib/thread'
 import { AddToJob } from '../profile/AddToJob'
 
 interface Props {
@@ -31,10 +32,7 @@ function laneWord(lane: string | null): string | null {
  */
 export function ListCard({ list, runId, onSaved }: Props) {
   const rows = useMemo(() => orderedRows(list), [list])
-  const [chosen, setChosen] = useState<Set<string>>(() => {
-    const picks = rows.filter((r) => r.picked && canSaveRow(r.row)).map((r) => r.row.key)
-    return new Set(picks.length ? picks : rows.filter((r) => canSaveRow(r.row)).slice(0, 5).map((r) => r.row.key))
-  })
+  const [chosen, setChosen] = useState<Set<string>>(() => new Set(defaultChosen(rows)))
   const [picking, setPicking] = useState(false)
   const [saving, setSaving] = useState(false)
   const [line, setLine] = useState<{ text: string; tone: 'muted' | 'danger' | 'ok' } | null>(null)
@@ -98,6 +96,12 @@ export function ListCard({ list, runId, onSaved }: Props) {
     else if (all.some((o) => o.status === 'already')) showToast({ text: alreadyToastText(where), action })
   }
 
+  // The worker refuses anything that isn't Gio or LinkedIn: say so rather than do nothing.
+  const open = async (url: string, name: string, where: string) => {
+    const res = await askWorker({ type: 'open', url })
+    if (!res.ok) showToast({ text: `Couldn't open ${name} ${where}` })
+  }
+
   const stop = () => {
     setStopping(true)
     void askWorker({ type: 'save.stop' })
@@ -121,7 +125,7 @@ export function ListCard({ list, runId, onSaved }: Props) {
             </div>
           )}
         </div>
-        <button type="button" className="shrink-0 text-[12px] font-medium underline-offset-2 hover:underline" onClick={() => void askWorker({ type: 'open', url: list.url })}>
+        <button type="button" className="shrink-0 text-[12px] font-medium underline-offset-2 hover:underline" onClick={() => void open(list.url, 'the search', list.source === 'page' ? 'on LinkedIn' : 'in Gio')}>
           {list.source === 'page' ? 'Open on LinkedIn' : 'Open in Gio'}
         </button>
       </div>
@@ -130,6 +134,8 @@ export function ListCard({ list, runId, onSaved }: Props) {
         {shown.map(({ row, why, picked }) => {
           const where = [row.title, row.company].filter(Boolean).join(' at ')
           const savable = canSaveRow(row)
+          const target = rowOpenTarget(row, list, linkedinUrl)
+          const laneText = rowLaneText(row, list, laneWord)
           return (
             <li key={row.key} className="flex items-start gap-2.5 px-3 py-2">
               <input
@@ -144,14 +150,26 @@ export function ListCard({ list, runId, onSaved }: Props) {
                 <span className="flex items-center gap-1.5">
                   <span className="truncate text-[13px] font-medium">{row.name}</span>
                   {picked && <span className="shrink-0 rounded-full bg-[#EDE4FF] px-1.5 text-[10.5px] font-medium text-[#5B21B6]">Pick</span>}
-                  {row.linkedin_url && (
+                  {target?.kind === 'gio' && (
+                    <button
+                      type="button"
+                      aria-label={`Open ${row.name} in Gio ATS`}
+                      title={`Open ${row.name} in Gio ATS`}
+                      data-row-gio={row.key}
+                      className="gio-pressable ml-auto flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-virgilio-muted hover:bg-[#F1F0EC] hover:text-[#0d0d09]"
+                      onClick={() => void open(target.url, row.name, 'in Gio ATS')}
+                    >
+                      <GioGlyph size={14} style={{ color: 'inherit' }} />
+                    </button>
+                  )}
+                  {target?.kind === 'linkedin' && (
                     <button
                       type="button"
                       aria-label={`Open ${row.name} on LinkedIn`}
                       title={`Open ${row.name} on LinkedIn`}
                       data-row-linkedin={row.key}
                       className="gio-pressable ml-auto flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-virgilio-muted hover:bg-[#F1F0EC] hover:text-[#0A66C2]"
-                      onClick={() => void askWorker({ type: 'open', url: row.linkedin_url! })}
+                      onClick={() => void open(target.url, row.name, 'on LinkedIn')}
                     >
                       <Linkedin className="h-[14px] w-[14px]" />
                     </button>
@@ -161,7 +179,7 @@ export function ListCard({ list, runId, onSaved }: Props) {
                   <span className="block truncate text-[12px] text-virgilio-muted">{[where, row.location].filter(Boolean).join(' \u00b7 ')}</span>
                 )}
                 <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-virgilio-muted">
-                  {laneWord(row.lane) && <span>{laneWord(row.lane)}</span>}
+                  {laneText && <span data-row-lane={row.key}>{laneText}</span>}
                   {row.match_score != null && <span className="tabular-nums">Match {row.match_score}</span>}
                   {row.in_place === false && <span className="text-[#B45309]" data-outside>Outside {placesText(list.places ?? [])}</span>}
                   {!savable && <span>Save from the Find page</span>}

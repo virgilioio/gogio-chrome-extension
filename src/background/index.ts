@@ -8,7 +8,7 @@ import {
 } from '@/lib/messages'
 import type { PageRead } from '@/lib/pageText'
 import type { LinkedinPerson } from '@/lib/api'
-import { needsBrowse, type SaveOutcome, type SaveRow } from '@/lib/browser'
+import { linkedinUrl, needsBrowse, type SaveOutcome, type SaveRow } from '@/lib/browser'
 import { currentSession, signIn, signOut, SignInCancelled, supabase } from './session'
 import { idleBrowser, runBrowserCalls, saveFromCard, showWorkTab, stopBrowser, userStopped, userTookOver, watchWorkTab, workTab, type BrowserDeps } from './browser'
 
@@ -301,8 +301,8 @@ async function handle(request: WorkerRequest): Promise<WorkerResponse> {
       await chrome.storage.session.remove(PENDING_KEY)
       return { ok: true, data: null }
     case 'open': {
-      const url = request.url.startsWith('/') ? `${ATS_URL}${request.url}` : request.url
-      if (!url.startsWith(ATS_URL) && !url.startsWith('https://www.linkedin.com/')) return { ok: false, error: 'Not a Gio address.' }
+      const url = request.url.startsWith('/') ? `${ATS_URL}${request.url}` : request.url.startsWith(`${ATS_URL}/`) ? request.url : linkedinUrl(request.url)
+      if (!url) return { ok: false, error: 'Not a Gio or LinkedIn address.' }
       await chrome.tabs.create({ url })
       return { ok: true, data: null }
     }

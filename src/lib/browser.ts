@@ -54,6 +54,33 @@ export const LABEL_MAX = 80
 export const OPENS_PER_THREAD = 60
 
 /** `https://www.linkedin.com/...` (Recruiter under /talent included) or `https://app.gogio.io/...`, else null. */
+/**
+ * Any LinkedIn address as the one LinkedIn opens (1.3.6): with or without https:// or www.,
+ * on a country host (mx.linkedin.com); a profile without its query. Profiles saved from data
+ * providers read "linkedin.com/in/ana", which the panel used to refuse in silence.
+ */
+export function linkedinUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const t = raw.trim()
+  if (!t) return null
+  let u: URL
+  try {
+    u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(t) ? t : `https://${t.replace(/^\/+/, '')}`)
+  } catch {
+    return null
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null
+  const host = u.hostname.toLowerCase()
+  if (host !== 'linkedin.com' && !host.endsWith('.linkedin.com')) return null
+  const m = /^\/in\/([^/?#]+)/.exec(u.pathname)
+  if (m) return m[1] === 'me' ? null : `https://www.linkedin.com/in/${m[1]}`
+  u.protocol = 'https:'
+  u.hostname = 'www.linkedin.com'
+  u.port = ''
+  u.hash = ''
+  return u.toString()
+}
+
 export function openableUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
   let u: URL

@@ -15,7 +15,7 @@
 // recruiter can click into the Gio tab to watch; the frame shows there too.
 import { BROWSER_PROGRESS, BROWSER_TAB, BROWSER_USER_STOP, type WorkTabInfo } from '@/lib/messages'
 import type { PageRead } from '@/lib/pageText'
-import { COLLECT_PAGES_MAX, GIO_GROUP_TITLE, NEW_TAB_URL, collectProgressText, mergePeople, searchPageUrl, type CollectedPerson, STOPPED_TEXT, TOOK_OVER_TEXT, adoptsTab, browserProgress, needsBrowse, openableUrl, pageKindOf, pauseFor, pauseKindFor, personForSave, saveProgressText, type BrowserCall, type BrowserResult, type PageState, type SaveOutcome, type SaveRow, type SaveTarget } from '@/lib/browser'
+import { COLLECT_PAGES_MAX, GIO_GROUP_TITLE, NEW_TAB_URL, collectProgressText, mergePeople, searchPageUrl, type CollectedPerson, STOPPED_TEXT, TOOK_OVER_TEXT, adoptsTab, browserProgress, needsBrowse, linkedinUrl, openableUrl, pageKindOf, pauseFor, pauseKindFor, personForSave, saveProgressText, type BrowserCall, type BrowserResult, type PageState, type SaveOutcome, type SaveRow, type SaveTarget } from '@/lib/browser'
 
 const TAB_KEY = 'gio.work.tab'
 const BG_KEY = 'gio.bg.tab'
@@ -414,7 +414,7 @@ export async function saveProfiles(runId: string, rows: SaveRow[], target: SaveT
         out.push({ ...base, status: already ? 'already' : 'saved' })
         continue
       }
-      const url = openableUrl(row.linkedin_url)
+      const url = openableUrl(linkedinUrl(row.linkedin_url))
       if (!url) {
         out.push({ ...base, status: 'failed', error: 'Not a LinkedIn profile address.' })
         continue

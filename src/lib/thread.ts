@@ -24,6 +24,8 @@ export interface ListRow {
   country?: string | null
   /** false when the person is known to be outside the search's places. */
   in_place?: boolean | null
+  /** Already in the list's job (1.3.6, page lists). */
+  in_job?: boolean | null
 }
 
 export interface ListPick {
@@ -465,7 +467,8 @@ export function listCount(list: ListData): string {
   if (list.source === 'page') {
     const picked = (list.picks ?? []).length
     const people = total === 1 ? '1 person' : `${total} people`
-    return picked ? `${people} from LinkedIn · ${picked} picked` : `${people} from LinkedIn`
+    const gio = inGioCount(list)
+    return [`${people} from LinkedIn`, gio ? `${gio} already in Gio` : null, picked ? `${picked} picked` : null].filter(Boolean).join(' \u00b7 ')
   }
   if (!total) return 'Nobody found'
   const keys = new Set(list.rows.map((r) => r.key))
@@ -501,6 +504,36 @@ export function orderedRows(list: ListData): Array<{ row: ListRow; why: string |
     out.push({ row, why: null, picked: false })
   }
   return out
+}
+
+// ---------- people already in Gio (1.3.6, 2026-12-19) ----------
+
+/** How many rows on the list are people already in Gio. */
+export function inGioCount(list: ListData): number {
+  return list.rows.filter((r) => r.lane === 'gio' && !!r.candidate_id).length
+}
+
+/** What a row's icon opens: their Gio profile when they're in Gio, else LinkedIn. */
+export function rowOpenTarget(row: ListRow, list: ListData, linkedin: (raw: string | null) => string | null): { kind: 'gio' | 'linkedin'; url: string } | null {
+  if (row.lane === 'gio' && row.candidate_id) {
+    const inJob = row.in_job === true && list.job
+    return { kind: 'gio', url: inJob ? `/jobs/${list.job!.id}/candidates/${row.candidate_id}` : `/candidates/${row.candidate_id}` }
+  }
+  const url = linkedin(row.linkedin_url)
+  return url ? { kind: 'linkedin', url } : null
+}
+
+/** The row's word for where they are: "Already in SDR" for the list's job, else the lane's. */
+export function rowLaneText(row: ListRow, list: ListData, laneLabel: (lane: string | null) => string | null): string | null {
+  if (row.lane === 'gio' && row.in_job === true && list.job) return `Already in ${list.job.title}`
+  return laneLabel(row.lane)
+}
+
+/** The rows ticked when the card opens: Gio's picks, else the first five; never anyone already in the job. */
+export function defaultChosen(rows: Array<{ row: ListRow; picked: boolean }>): string[] {
+  const open = rows.filter((r) => canSaveRow(r.row) && r.row.in_job !== true)
+  const picks = open.filter((r) => r.picked)
+  return (picks.length ? picks : open.slice(0, 5)).map((r) => r.row.key)
 }
 
 /** Whether the panel can save this row itself: someone in Gio or someone with a LinkedIn address. */

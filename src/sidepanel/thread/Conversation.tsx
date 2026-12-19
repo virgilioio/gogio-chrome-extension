@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '@/ui/Button'
-import { GioGlyph } from '@/ui/GioGlyph'
+import { GioMark } from '@/ui/GioMark'
 import { Markdown } from '@/ui/Markdown'
 import { Check, ChevronDown, MousePointer, Send } from '@/ui/icons'
 import { COMPOSE_EVENT, addedToastText, foldedSteps, newAddedSteps, isEnded, planOf, sendCardWords, sendCounter, stepsOfTurn, tagSegments, workingLine, yesLabel, type AgentQuestion, type PendingSend, type RunView, type Step, type Turn } from '@/lib/thread'
@@ -226,9 +226,7 @@ function TurnView({ run, turn, last, busy, error, onAnswer, onSend, onRetry, onL
     <div className="space-y-2.5" data-turn={turn.n}>
       <UserBubble text={turn.text} jobs={turn.jobs} />
       <div className="flex gap-2.5">
-        <span className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center">
-          <GioGlyph size={14} />
-        </span>
+        <GioMark working={!!running} />
         <div className="min-w-0 flex-1 space-y-2.5">
           {planOf(steps) && (
             <div className="text-[14px] leading-[21px] text-virgilio-muted" data-plan>
@@ -323,13 +321,8 @@ export function Conversation({ run, starting, busy, error, empty, onAnswer, onSe
         <div className="space-y-2.5">
           <UserBubble text={starting.text} jobs={starting.jobs} />
           <div className="flex gap-2.5" aria-busy="true">
-            <span className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center">
-              <GioGlyph size={14} />
-            </span>
-            <div className="flex items-center gap-1.5 text-[12px] text-virgilio-muted">
-              <span className="gio-spinner !h-3 !w-3 !border-[1.5px]" aria-hidden="true" />
-              Working
-            </div>
+            <GioMark working />
+            <div className="mt-[3px] flex h-[22px] items-center text-[12px] text-virgilio-muted">Working</div>
           </div>
         </div>
       )}
