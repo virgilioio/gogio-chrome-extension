@@ -148,19 +148,30 @@ const browserDeps: BrowserDeps = {
   async rememberNoteLimit(limit) {
     await chrome.storage.local.set({ [NOTE_LIMIT_KEY]: limit })
   },
+  expectPdf(tabId) {
+    gioExpect = { tabId, since: Date.now() }
+    gioCaught = null
+  },
   async waitForPdf(since, tabId, timeoutMs) {
+    // The PDF Gio's own click made (1.3.10): caught for this tab by the download listener,
+    // whatever its address and whichever tab is in front, then read back through Gio's tab
+    // (LinkedIn's own signed link, or the page's blob), else by the worker with the session.
     const until = Date.now() + timeoutMs
-    while (Date.now() < until) {
-      const p = await pendingResume()
-      if (p && p.at >= since) {
-        const reply = await askTab<{ file: { base64: string; size: number; type: string } }>(p.tabId ?? tabId, { type: 'gio.fetchFile', url: p.url })
-        await chrome.storage.session.remove(PENDING_KEY)
-        if (!reply || !reply.ok) return null
-        return { downloadId: p.downloadId, filename: p.filename, base64: reply.file.base64 }
+    try {
+      while (Date.now() < until) {
+        const got = gioCaught
+        if (got && got.at >= since) {
+          gioCaught = null
+          const base64 = await readDownload(got.url, tabId)
+          if (!base64) return { miss: 'unreadable' as const }
+          return { pdf: { downloadId: got.downloadId, filename: got.filename, base64 } }
+        }
+        await new Promise((r) => setTimeout(r, 400))
       }
-      await new Promise((r) => setTimeout(r, 500))
+      return { miss: 'no_download' as const }
+    } finally {
+      gioExpect = null
     }
-    return null
   },
   async discardDownload(downloadId) {
     // The PDF lives in Gio now; the copy in the recruiter's Downloads would only pile up.
@@ -204,6 +215,39 @@ async function pendingResume(): Promise<PendingResume | null> {
   return p
 }
 
+/**
+ * A save in Gio's background tab waiting for LinkedIn's PDF (1.3.10): the next PDF that
+ * finishes downloading belongs to it. Before, the catch went by the LinkedIn tab in front
+ * (the recruiter's search, not Gio's profile tab) and no saved person ever got their PDF.
+ */
+let gioExpect: { tabId: number; since: number } | null = null
+let gioCaught: { downloadId: number; filename: string; url: string; at: number } | null = null
+
+function base64Of(buf: Uint8Array): string {
+  let bin = ''
+  for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000))
+  return btoa(bin)
+}
+
+/** A finished download's bytes: through the tab that made it, else fetched by the worker with the LinkedIn session. */
+async function readDownload(url: string, tabId: number): Promise<string | null> {
+  try {
+    const reply = await askTab<{ file: { base64: string; size: number; type: string } }>(tabId, { type: 'gio.fetchFile', url })
+    if (reply?.ok && reply.file.size > 0) return reply.file.base64
+  } catch {
+    // The tab couldn't read it; try from here.
+  }
+  if (!/^https:/.test(url) || !isLinkedinUrl(url)) return null
+  try {
+    const res = await fetch(url, { credentials: 'include' })
+    if (!res.ok) return null
+    const buf = new Uint8Array(await res.arrayBuffer())
+    return buf.length ? base64Of(buf) : null
+  } catch {
+    return null
+  }
+}
+
 chrome.downloads.onChanged.addListener((delta) => {
   if (delta.state?.current !== 'complete') return
   void (async () => {
@@ -212,6 +256,10 @@ chrome.downloads.onChanged.addListener((delta) => {
     const name = item.filename.split(/[\\/]/).pop() || 'resume.pdf'
     const isPdf = /\.pdf$/i.test(name) || item.mime === 'application/pdf'
     if (!isPdf) return
+    if (gioExpect && Date.parse(item.startTime) >= gioExpect.since - 1000) {
+      gioCaught = { downloadId: item.id, filename: name, url: item.finalUrl || item.url, at: Date.now() }
+      return
+    }
     let fromLinkedin = isLinkedinUrl(item.url) || isLinkedinUrl(item.referrer)
     let tabId: number | null = null
     let profileUrl: string | null = null

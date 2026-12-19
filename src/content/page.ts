@@ -681,18 +681,54 @@ async function savePdf(): Promise<{ note: string }> {
   const item = () => findControl(SAVE_PDF_WORDS)
   let el = item()
   if (!el) {
-    const more = findControl(/^(more|more actions|more profile actions|m[aá]s|m[aá]s acciones|mais|mais a[cç][oõ]es|\u2026)$/)
-    if (!more) return { note: 'no_more' }
-    await press(more)
-    el = await waitFor(item, 3000)
-    if (!el) {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }))
-      return { note: 'no_item' }
+    // The top card's More first, then any other (LinkedIn also draws one in a sticky bar).
+    const mores = findControls(MORE_WORDS)
+    if (!mores.length) return { note: 'no_more' }
+    for (const more of mores) {
+      await pressFully(more)
+      el = await waitFor(item, 3000)
+      if (el) break
+      closeMenu()
     }
+    if (!el) return { note: 'no_item' }
   }
-  await press(el)
+  await pressFully(el)
   await settle(800)
   return { note: 'clicked' }
+}
+
+const MORE_WORDS = /^(more|more actions|more profile actions|m[aá]s|m[aá]s acciones|mais|mais a[cç][oõ]es|\u2026)$/
+
+/** Every visible control that matches, the profile's top card first. */
+function findControls(words: RegExp): HTMLElement[] {
+  const all = Array.from(document.querySelectorAll<HTMLElement>('button, a[href], [role="button"], [role="menuitem"]')).filter(visible)
+  const match = (el: HTMLElement) => words.test(norm(el.getAttribute('aria-label'))) || words.test(norm(el.innerText))
+  const top = document.querySelector('main')?.querySelector('section')
+  const hits = all.filter(match)
+  return [...hits.filter((el) => top?.contains(el)), ...hits.filter((el) => !top?.contains(el))]
+}
+
+function closeMenu() {
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }))
+}
+
+/**
+ * A press as a person makes it (1.3.10): pointer and mouse down and up at the control, then
+ * the click. Some of LinkedIn's menus open on the press, not on a bare click() alone.
+ */
+async function pressFully(el: HTMLElement) {
+  el.scrollIntoView({ block: 'center', behavior: 'auto' })
+  await wait(200)
+  await cursorTo(el)
+  cursorPress()
+  const r = el.getBoundingClientRect()
+  const at = { bubbles: true, cancelable: true, composed: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0, view: window }
+  el.dispatchEvent(new PointerEvent('pointerdown', { ...at, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1 }))
+  el.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1 }))
+  el.focus?.({ preventScroll: true })
+  el.dispatchEvent(new PointerEvent('pointerup', { ...at, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 }))
+  el.dispatchEvent(new MouseEvent('mouseup', { ...at, buttons: 0 }))
+  el.click()
 }
 
 // ---------- a search page's people (1.3.5, 2026-12-19) ----------

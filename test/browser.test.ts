@@ -5,6 +5,8 @@ import {
   personForSave,
   saveProgressText,
   saveSummaryText,
+  commonMiss,
+  type SaveOutcome,
   SAVE_PDF_WORDS,
   sameLabel,
   adoptsTab,
@@ -24,6 +26,7 @@ import {
   workTabLine,
   type BrowserCall,
 } from '../src/lib/browser.ts'
+import { rowOutcomeText } from '../src/lib/thread.ts'
 
 const call = (name: BrowserCall['name'], input: Record<string, unknown> = {}): BrowserCall => ({ id: 'c1', name, input })
 
@@ -221,4 +224,19 @@ test('a full save: who is opened, the person it stores, its words', () => {
   assert.equal(saveSummaryText([], 'the talent pool'), 'Nothing saved to the talent pool')
   for (const w of ['save to pdf', 'guardar como pdf', 'descargar pdf', 'salvar como pdf', 'baixar pdf']) assert.ok(SAVE_PDF_WORDS.test(w), w)
   assert.ok(!SAVE_PDF_WORDS.test('save'))
+})
+
+test('a save says why people came without their PDF (1.3.10)', () => {
+  const base = { key: 'x', name: 'X', browsed: true, error: null }
+  const outcomes: SaveOutcome[] = [
+    { ...base, key: 'a', status: 'saved', resume: 'none', resume_miss: 'no_download' },
+    { ...base, key: 'b', status: 'saved', resume: 'none', resume_miss: 'no_download' },
+    { ...base, key: 'c', status: 'saved', resume: 'none', resume_miss: 'no_item' },
+    { ...base, key: 'd', status: 'saved', resume: 'stored' },
+  ]
+  assert.equal(commonMiss(outcomes), 'no download came')
+  assert.equal(saveSummaryText(outcomes, 'SDR'), 'Saved 4 to SDR \u00b7 3 without a resume (no download came)')
+  assert.equal(commonMiss([{ ...base, status: 'saved', resume: 'none' }]), null)
+  assert.equal(saveSummaryText([{ ...base, status: 'saved', resume: 'none' }], 'SDR'), 'Saved 1 to SDR \u00b7 1 without a resume')
+  assert.equal(rowOutcomeText({ ...base, status: 'saved', resume: 'none', resume_miss: 'no_more' }), 'Saved \u00b7 no resume (no More menu on the profile)')
 })

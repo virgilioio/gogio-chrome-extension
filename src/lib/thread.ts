@@ -3,7 +3,7 @@
 // the thread; the panel shows its turns and steps, answers its questions,
 // saves its lists and reads its replies.
 import type { CandidateView, JobLine, JobOption, LinkedinPerson } from './api.ts'
-import type { BrowserCall, SaveOutcome, SaveRow } from './browser.ts'
+import { RESUME_MISS_TEXT, type BrowserCall, type SaveOutcome, type SaveRow } from './browser.ts'
 import { pageKind, type PageKind } from './pageKind.ts'
 
 export type RunStatus = 'running' | 'waiting' | 'done' | 'stopped' | 'failed'
@@ -601,7 +601,7 @@ export function rowOutcomeText(o: SaveOutcome): string {
   if (o.status === 'not_run') return 'Not saved'
   const where = o.status === 'already' ? 'Already there' : 'Saved'
   if (o.resume === 'stored') return `${where} \u00b7 resume from LinkedIn`
-  if (o.resume === 'none') return `${where} \u00b7 no resume`
+  if (o.resume === 'none') return `${where} \u00b7 no resume${o.resume_miss ? ` (${RESUME_MISS_TEXT[o.resume_miss]})` : ''}`
   return where
 }
 

@@ -363,8 +363,33 @@ export interface SaveOutcome {
   status: 'saved' | 'already' | 'failed' | 'not_run'
   /** stored: LinkedIn's PDF is now their resume; kept: they had one; none: no PDF came; null: nothing was opened. */
   resume: 'stored' | 'kept' | 'none' | null
+  /** Why no PDF came, when none did (1.3.10): which step of LinkedIn's Save to PDF fell short. */
+  resume_miss?: ResumeMiss | null
   browsed: boolean
   error: string | null
+}
+
+/**
+ * Where LinkedIn's Save to PDF fell short for someone (1.3.10, 2026-12-19): no More menu on
+ * the profile, a More menu with no Save to PDF, no download after the click, or a download
+ * Gio couldn't read back.
+ */
+export type ResumeMiss = 'no_more' | 'no_item' | 'no_download' | 'unreadable'
+
+export const RESUME_MISS_TEXT: Record<ResumeMiss, string> = {
+  no_more: 'no More menu on the profile',
+  no_item: 'no Save to PDF in the menu',
+  no_download: 'no download came',
+  unreadable: 'the PDF could not be read',
+}
+
+/** The reason most people missed their PDF for, in words; null when none is known. */
+export function commonMiss(outcomes: SaveOutcome[]): string | null {
+  const counts = new Map<ResumeMiss, number>()
+  for (const o of outcomes) if (o.resume === 'none' && o.resume_miss) counts.set(o.resume_miss, (counts.get(o.resume_miss) ?? 0) + 1)
+  let best: ResumeMiss | null = null
+  for (const [k, n] of counts) if (!best || n > (counts.get(best) ?? 0)) best = k
+  return best ? RESUME_MISS_TEXT[best] : null
 }
 
 /** Someone not in Gio yet, with a LinkedIn profile to open. */
@@ -419,7 +444,8 @@ export function saveSummaryText(outcomes: SaveOutcome[], label: string): string 
   const bits: string[] = []
   if (saved) bits.push(`Saved ${saved} to ${label}`)
   if (already) bits.push(`${already} already there`)
-  if (noResume) bits.push(`${noResume} without a resume`)
+  const why = noResume ? commonMiss(outcomes) : null
+  if (noResume) bits.push(`${noResume} without a resume${why ? ` (${why})` : ''}`)
   if (failed) bits.push(`${failed} could not be saved`)
   if (notRun) bits.push(`${notRun} not reached`)
   return bits.length ? bits.join(' \u00b7 ') : `Nothing saved to ${label}`

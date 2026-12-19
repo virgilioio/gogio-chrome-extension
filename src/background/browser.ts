@@ -15,7 +15,7 @@
 // recruiter can click into the Gio tab to watch; the frame shows there too.
 import { BROWSER_PROGRESS, BROWSER_TAB, BROWSER_USER_STOP, type WorkTabInfo } from '@/lib/messages'
 import type { PageRead } from '@/lib/pageText'
-import { COLLECT_PAGES_MAX, GIO_GROUP_TITLE, NEW_TAB_URL, collectProgressText, mergePeople, searchPageUrl, type CollectedPerson, STOPPED_TEXT, TOOK_OVER_TEXT, adoptsTab, browserProgress, needsBrowse, linkedinUrl, openableUrl, pageKindOf, pauseFor, pauseKindFor, personForSave, saveProgressText, type BrowserCall, type BrowserResult, type PageState, type SaveOutcome, type SaveRow, type SaveTarget } from '@/lib/browser'
+import { COLLECT_PAGES_MAX, GIO_GROUP_TITLE, NEW_TAB_URL, collectProgressText, mergePeople, searchPageUrl, type CollectedPerson, STOPPED_TEXT, TOOK_OVER_TEXT, adoptsTab, browserProgress, needsBrowse, linkedinUrl, openableUrl, pageKindOf, pauseFor, pauseKindFor, personForSave, saveProgressText, type BrowserCall, type BrowserResult, type PageState, type ResumeMiss, type SaveOutcome, type SaveRow, type SaveTarget } from '@/lib/browser'
 
 const TAB_KEY = 'gio.work.tab'
 const BG_KEY = 'gio.bg.tab'
@@ -34,10 +34,18 @@ export interface BrowserDeps {
   rememberNoteLimit?(limit: number): Promise<void>
   /** One call to chrome-extension-api with the recruiter's token. */
   api<T>(action: string, body: Record<string, unknown>): Promise<T>
-  /** LinkedIn's PDF caught after `since`, read through the tab; null when none came in time. */
-  waitForPdf(since: number, tabId: number, timeoutMs: number): Promise<{ downloadId: number; filename: string; base64: string } | null>
+  /** Gio is about to press Save to PDF in this tab: the next PDF download is its (1.3.10). */
+  expectPdf(tabId: number): void
+  /** LinkedIn's PDF caught after `since`, read back; else why not (no download, or one that couldn't be read). */
+  waitForPdf(since: number, tabId: number, timeoutMs: number): Promise<{ pdf: CaughtPdf } | { miss: 'no_download' | 'unreadable' }>
   /** Takes the caught PDF out of the recruiter's Downloads once Gio has it. */
   discardDownload(downloadId: number): Promise<void>
+}
+
+interface CaughtPdf {
+  downloadId: number
+  filename: string
+  base64: string
 }
 
 interface StoredTab {
@@ -393,10 +401,64 @@ const PDF_WAIT_MS = 25_000
  * person saved with both; someone already in Gio is only added. One at a time, at a person's
  * pace; Stop, a take-over or a security check ends it after the person in hand.
  */
+/**
+ * LinkedIn's More > Save to PDF in a tab and the PDF it downloads, or which step fell short.
+ * The wait is set before the click, so a download that finishes at once is still Gio's.
+ */
+/**
+ * Runs a step with Gio's tab shown, then puts back the tab that was showing in its window.
+ * The recruiter's own tab is never navigated; it just comes back to the front.
+ */
+async function inSight<T>(tabId: number, step: () => Promise<T>): Promise<T> {
+  const tab = await tabInfo(tabId)
+  if (!tab) return step()
+  const [before] = await chrome.tabs.query({ active: true, windowId: tab.windowId })
+  if (before?.id === tabId) return step()
+  try {
+    await chrome.tabs.update(tabId, { active: true })
+    await wait(900)
+    return await step()
+  } finally {
+    if (before?.id != null && (await tabInfo(before.id))) {
+      try {
+        await chrome.tabs.update(before.id, { active: true })
+      } catch {
+        // The recruiter closed it meanwhile.
+      }
+    }
+  }
+}
+
+async function grabPdf(tabId: number, deps: BrowserDeps): Promise<{ pdf: CaughtPdf; miss: null } | { pdf: null; miss: ResumeMiss }> {
+  const since = Date.now()
+  deps.expectPdf(tabId)
+  try {
+    let clicked: Awaited<ReturnType<typeof deps.askTab<{ note: string }>>>
+    try {
+      clicked = await deps.askTab<{ note: string }>(tabId, { type: 'gio.savePdf' })
+    } catch (err) {
+      await deps.waitForPdf(since, tabId, 0)
+      throw err
+    }
+    const note = clicked?.ok ? clicked.note : 'no_more'
+    if (note !== 'clicked') {
+      // Clears the wait it set.
+      await deps.waitForPdf(since, tabId, 0)
+      return { pdf: null, miss: note === 'no_item' ? 'no_item' : 'no_more' }
+    }
+    const got = await deps.waitForPdf(since, tabId, PDF_WAIT_MS)
+    return 'pdf' in got ? { pdf: got.pdf, miss: null } : { pdf: null, miss: got.miss }
+  } finally {
+    await takeControl(tabId, deps)
+  }
+}
+
 export async function saveProfiles(runId: string, rows: SaveRow[], target: SaveTarget, deps: BrowserDeps, progress: (text: string) => void): Promise<SaveOutcome[]> {
   const out: SaveOutcome[] = []
   let halt: string | null = null
   let front = false
+  // Whether showing Gio's tab gets LinkedIn's PDF where the hidden tab didn't (null: untried).
+  let seenHelps: boolean | null = null
   const n = rows.length
   for (let i = 0; i < n; i++) {
     const row = rows[i]
@@ -446,13 +508,23 @@ export async function saveProfiles(runId: string, rows: SaveRow[], target: SaveT
       }
       // A person reads a profile before acting on it.
       await wait(pauseFor('profile'))
-      let pdf: { downloadId: number; filename: string; base64: string } | null = null
+      let pdf: CaughtPdf | null = null
+      let miss: ResumeMiss | null = null
       if (!stopped && !tookOver) {
         progress(saveProgressText('pdf', row.name, i + 1, n))
-        const since = Date.now()
-        const clicked = await deps.askTab<{ note: string }>(tabId, { type: 'gio.savePdf' })
-        if (clicked?.ok && clicked.note === 'clicked') pdf = await deps.waitForPdf(since, tabId, PDF_WAIT_MS)
-        await takeControl(tabId, deps)
+        // Gio's tab is out of sight, where LinkedIn may not draw its menus or start the
+        // download. If nothing came, Gio shows its own tab for this one step and goes back to
+        // the tab the recruiter was on (never moving theirs); once that's what works, the PDF
+        // step is done in sight from then on, and if it doesn't help it isn't tried again.
+        const tryInSight = !front && seenHelps !== false
+        let got = front || seenHelps !== true ? await grabPdf(tabId, deps) : await inSight(tabId, () => grabPdf(tabId, deps))
+        if (!got.pdf && tryInSight && seenHelps === null && (got.miss === 'no_more' || got.miss === 'no_download') && !stopped && !tookOver) {
+          const again = await inSight(tabId, () => grabPdf(tabId, deps))
+          seenHelps = !!again.pdf
+          got = again.pdf ? again : got
+        }
+        pdf = got.pdf
+        miss = got.pdf ? null : got.miss
       }
       progress(saveProgressText('save', row.name, i + 1, n))
       const person = personForSave(row, page.kind === 'profile' ? page.person : null)
@@ -461,7 +533,8 @@ export async function saveProfiles(runId: string, rows: SaveRow[], target: SaveT
       try {
         const res = await deps.api<{ candidate_action: string; association: { action: string } | null; resume?: 'stored' | 'kept' | 'none' }>('add', body)
         const already = res.association?.action === 'already_in_job' || (target.kind === 'pool' && res.candidate_action === 'updated')
-        out.push({ ...base, status: already ? 'already' : 'saved', browsed: true, resume: res.resume ?? (pdf ? 'stored' : 'none') })
+        const resume = res.resume ?? (pdf ? 'stored' : 'none')
+        out.push({ ...base, status: already ? 'already' : 'saved', browsed: true, resume, resume_miss: resume === 'none' ? miss : null })
       } finally {
         if (pdf) await deps.discardDownload(pdf.downloadId)
       }
