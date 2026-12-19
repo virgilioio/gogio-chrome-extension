@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { History } from '@/ui/icons'
+import { History, Trash } from '@/ui/icons'
 import { whenText, type ThreadSummary } from '@/lib/thread'
 
 interface Props {
@@ -8,10 +8,12 @@ interface Props {
   currentId: string | null
   onOpen: () => void
   onPick: (id: string) => void
+  /** Deletes a conversation at once; the toast has Undo. */
+  onRemove: (id: string) => void
 }
 
 /** The clock in the header: today's and the last week's conversations; a click reopens one. */
-export function RecentMenu({ recent, error, currentId, onOpen, onPick }: Props) {
+export function RecentMenu({ recent, error, currentId, onOpen, onPick, onRemove }: Props) {
   const [open, setOpen] = useState(false)
   const [leaving, setLeaving] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -81,25 +83,40 @@ export function RecentMenu({ recent, error, currentId, onOpen, onPick }: Props) 
               <div key={label}>
                 <p className="px-2 pb-0.5 pt-1.5 text-[11px] text-virgilio-muted">{label}</p>
                 {items.map((t) => (
-                  <button
+                  <div
                     key={t.id}
-                    type="button"
-                    role="menuitem"
-                    className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-[#F1F0EC] ${t.id === currentId ? 'bg-[#F6F5F1]' : ''}`}
-                    onClick={() => {
-                      close()
-                      onPick(t.id)
-                    }}
+                    data-recent-row={t.id}
+                    className={`group relative flex items-center rounded-md hover:bg-[#F1F0EC] ${t.id === currentId ? 'bg-[#F6F5F1]' : ''}`}
                   >
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13px] leading-[18px]">{t.title}</span>
-                      <span className="block text-[11px] leading-[14px] text-virgilio-muted">
-                        {t.messages} message{t.messages === 1 ? '' : 's'}
-                        {t.status === 'running' || t.status === 'waiting' ? ' · going' : ''}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left"
+                      onClick={() => {
+                        close()
+                        onPick(t.id)
+                      }}
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] leading-[18px]">{t.title}</span>
+                        <span className="block text-[11px] leading-[14px] text-virgilio-muted">
+                          {t.messages} message{t.messages === 1 ? '' : 's'}
+                          {t.status === 'running' || t.status === 'waiting' ? ' · going' : ''}
+                        </span>
                       </span>
-                    </span>
-                    <span className="shrink-0 text-[11px] tabular-nums text-virgilio-muted">{whenText(t.updated_at ?? t.created_at)}</span>
-                  </button>
+                      <span className="shrink-0 text-[11px] tabular-nums text-virgilio-muted group-hover:invisible group-focus-within:invisible">{whenText(t.updated_at ?? t.created_at)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete conversation: ${t.title}`}
+                      title="Delete conversation"
+                      data-recent-remove
+                      onClick={() => onRemove(t.id)}
+                      className="gio-pressable absolute right-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-virgilio-muted opacity-0 hover:bg-white hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100"
+                    >
+                      <Trash className="h-[15px] w-[15px]" />
+                    </button>
+                  </div>
                 ))}
               </div>
             ) : null,

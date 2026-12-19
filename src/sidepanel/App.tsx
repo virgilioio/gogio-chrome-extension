@@ -137,7 +137,7 @@ interface ChatProps {
 function Chat({ me, onSignOut, tabId, url, title }: ChatProps) {
   const onProfile = pageKind(url) === 'linkedin_profile'
   const { key, entry, reread, setCandidate, refreshCandidate } = useProfile(tabId, onProfile ? url : null)
-  const { state, send, answer, answerSend, stop, retry, note, fresh, open, loadRecent } = useThread()
+  const { state, send, answer, answerSend, stop, retry, note, fresh, open, loadRecent, remove } = useThread()
   const [stripOpen, setStripOpen] = useState(false)
 
   const read = entry?.read ?? null
@@ -177,7 +177,7 @@ function Chat({ me, onSignOut, tabId, url, title }: ChatProps) {
         extra={
           <>
             <NewConversationButton onClick={fresh} />
-            <RecentMenu recent={state.recent} error={state.recentError} currentId={thread?.id ?? null} onOpen={() => void loadRecent()} onPick={(id) => void open(id)} />
+            <RecentMenu recent={state.recent} error={state.recentError} currentId={thread?.id ?? null} onOpen={() => void loadRecent()} onPick={(id) => void open(id)} onRemove={(id) => void remove(id)} />
           </>
         }
       />

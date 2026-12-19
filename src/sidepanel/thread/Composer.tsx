@@ -1,9 +1,13 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Button } from '@/ui/Button'
-import { ArrowUp, Briefcase, FileText, MessageSquarePlus, Plus, Square } from '@/ui/icons'
+import { ArrowUp, Briefcase, FileText, MessageSquarePlus, Plus, Search, Square } from '@/ui/icons'
 import type { JobOption } from '@/lib/api'
-import { COMPOSE_EVENT, filterJobs, insertTag, sendText, tagQuery, tagSegments, tagsInText, type TurnJob } from '@/lib/thread'
+import { COMPOSE_EVENT, filterJobs, filterSearches, insertTag, searchLine, searchTag, sendText, tagQuery, tagSegments, tagsInText, type SearchOption, type TurnJob } from '@/lib/thread'
 import { useJobs } from '../profile/AddToJob'
+import { useSearches } from './useSearches'
+
+/** A row of the "@" picker: an open job, or a Find search to go on with. */
+type PickOption = { kind: 'job'; job: JobOption } | { kind: 'search'; search: SearchOption }
 
 const MAX_ROWS = 6
 const LINE = 22
@@ -38,6 +42,7 @@ export function Composer({ working, disabled, placeholder, suggestions, onSend, 
   const mirrorRef = useRef<HTMLDivElement>(null)
   const plusRef = useRef<HTMLDivElement>(null)
   const { jobs, error: jobsError } = useJobs()
+  const { searches, error: searchesError } = useSearches(pickerOpen)
   const listId = useId()
 
   // Grow to the content, up to six lines, then scroll. The mirror behind the
@@ -64,16 +69,28 @@ export function Composer({ working, disabled, placeholder, suggestions, onSend, 
   const segments = useMemo(() => tagSegments(text, tags), [text, tags])
 
   const query = pickerOpen ? tagQuery(text, caret) : null
-  const options: JobOption[] = useMemo(() => (query ? filterJobs(jobs ?? [], query.query) : []), [jobs, query])
+  const jobOptions: JobOption[] = useMemo(() => (query ? filterJobs(jobs ?? [], query.query, 6) : []), [jobs, query])
+  const searchOptions: SearchOption[] = useMemo(() => (query ? filterSearches(searches ?? [], query.query) : []), [searches, query])
+  const options: PickOption[] = useMemo(
+    () => [...jobOptions.map((job) => ({ kind: 'job' as const, job })), ...searchOptions.map((search) => ({ kind: 'search' as const, search }))],
+    [jobOptions, searchOptions],
+  )
   useEffect(() => {
     if (highlight >= options.length) setHighlight(0)
   }, [options.length, highlight])
+  // Arrow keys keep the highlighted row in view (jobs and searches can pass the box's height).
+  useEffect(() => {
+    if (!pickerOpen) return
+    const row = document.getElementById(listId)?.querySelector<HTMLElement>('[aria-selected="true"]')
+    row?.scrollIntoView({ block: 'nearest' })
+  }, [highlight, pickerOpen, listId])
 
-  const pick = (job: JobOption) => {
+  const pick = (option: PickOption) => {
     if (!query) return
-    const next = insertTag(text, query.start, caret, job)
+    const tag: TurnJob = option.kind === 'job' ? { id: option.job.id, title: option.job.title, job_code: option.job.job_code } : searchTag(option.search)
+    const next = insertTag(text, query.start, caret, tag)
     setText(next.text)
-    setTags((t) => (t.some((x) => x.id === job.id) ? t : [...t, { id: job.id, title: job.title, job_code: job.job_code }]))
+    setTags((t) => (t.some((x) => x.id === tag.id) ? t : [...t, tag]))
     setPickerOpen(false)
     requestAnimationFrame(() => {
       const el = areaRef.current
@@ -192,6 +209,31 @@ export function Composer({ working, disabled, placeholder, suggestions, onSend, 
     })
   }
 
+  const renderOption = (o: PickOption, i: number) => {
+    const title = o.kind === 'job' ? o.job.title : o.search.name
+    const line = o.kind === 'job' ? [o.job.client, o.job.job_code].filter(Boolean).join(' · ') : searchLine(o.search)
+    const Icon = o.kind === 'job' ? Briefcase : Search
+    return (
+      <button
+        key={`${o.kind}:${o.kind === 'job' ? o.job.id : o.search.id}`}
+        type="button"
+        role="option"
+        aria-selected={i === highlight}
+        data-pick={o.kind}
+        className={`flex w-full items-center gap-2 rounded-md px-2 py-1 text-left ${i === highlight ? 'bg-[#F1F0EC]' : ''}`}
+        onMouseEnter={() => setHighlight(i)}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => pick(o)}
+      >
+        <Icon className="h-4 w-4 shrink-0 text-virgilio-muted" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[13px] leading-[18px]">{title}</span>
+          <span className="block truncate text-[11px] leading-[14px] text-virgilio-muted">{line}</span>
+        </span>
+      </button>
+    )
+  }
+
   return (
     <div className="border-t border-virgilio-border bg-virgilio-cream px-3 pb-3 pt-2" data-composer>
       {suggestions.length > 0 && empty && !working && (
@@ -215,7 +257,7 @@ export function Composer({ working, disabled, placeholder, suggestions, onSend, 
           <div
             id={listId}
             role="listbox"
-            aria-label="Tag a job"
+            aria-label="Tag a job or a search"
             className="gio-pop absolute bottom-[calc(100%+6px)] left-0 z-40 max-h-[232px] w-full overflow-y-auto rounded-xl bg-white p-1 [--pop-origin:bottom_left]"
             data-job-picker
           >
@@ -225,26 +267,23 @@ export function Composer({ working, disabled, placeholder, suggestions, onSend, 
                 <div className="gio-shimmer h-9 rounded-md" />
               </div>
             )}
+            {jobs !== null && (
+              <p className="px-2 pb-0.5 pt-1 text-[12px] leading-[20px] text-virgilio-muted" role="presentation">Jobs</p>
+            )}
             {jobsError && <div className="px-2 py-1.5 text-[12px] text-danger">Couldn’t load your jobs.</div>}
-            {jobs && !options.length && <div className="px-2 py-1.5 text-[12px] text-virgilio-muted">{query.query ? 'No open job matches.' : 'No open jobs.'}</div>}
-            {options.map((j, i) => (
-              <button
-                key={j.id}
-                type="button"
-                role="option"
-                aria-selected={i === highlight}
-                className={`flex w-full items-center gap-2 rounded-md px-2 py-1 text-left ${i === highlight ? 'bg-[#F1F0EC]' : ''}`}
-                onMouseEnter={() => setHighlight(i)}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => pick(j)}
-              >
-                <Briefcase className="h-4 w-4 shrink-0 text-virgilio-muted" />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] leading-[18px]">{j.title}</span>
-                  <span className="block truncate text-[11px] leading-[14px] text-virgilio-muted">{[j.client, j.job_code].filter(Boolean).join(' · ')}</span>
-                </span>
-              </button>
-            ))}
+            {jobs && !jobOptions.length && <div className="px-2 py-1 text-[12px] text-virgilio-muted">{query.query ? 'No open job matches.' : 'No open jobs.'}</div>}
+            {jobOptions.map((j, i) => renderOption({ kind: 'job', job: j }, i))}
+            {(searches !== null || searchesError) && (
+              <>
+                <div className="mx-2 my-1 h-px bg-virgilio-border" role="presentation" />
+                <p className="px-2 pb-0.5 text-[12px] leading-[20px] text-virgilio-muted" role="presentation">Searches</p>
+              </>
+            )}
+            {searchesError && <div className="px-2 py-1.5 text-[12px] text-danger">Couldn’t load your searches.</div>}
+            {searches && !searchOptions.length && (
+              <div className="px-2 py-1 text-[12px] text-virgilio-muted">{query.query ? 'No search matches.' : 'No Find searches yet.'}</div>
+            )}
+            {searchOptions.map((sr, i) => renderOption({ kind: 'search', search: sr }, jobOptions.length + i))}
           </div>
         )}
 

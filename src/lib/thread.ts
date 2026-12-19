@@ -76,6 +76,16 @@ export interface TurnJob {
   id: string
   title: string
   job_code: string | null
+  /** A Find search tagged with @ (2026-12-19); a job when left out. */
+  kind?: 'search'
+}
+
+/** A message's tags as the server takes them: jobs and Find searches apart. */
+export function tagIds(tags: TurnJob[]): { jobIds: string[]; searchIds: string[] } {
+  return {
+    jobIds: tags.filter((t) => t.kind !== 'search').map((t) => t.id),
+    searchIds: tags.filter((t) => t.kind === 'search').map((t) => t.id),
+  }
 }
 
 export interface Turn {
@@ -293,6 +303,35 @@ export function filterJobs(jobs: JobOption[], query: string, limit = 8): JobOpti
     ? jobs
     : jobs.filter((j) => `${j.title} ${j.client ?? ''} ${j.job_code ?? ''}`.toLowerCase().includes(q))
   return list.slice(0, limit)
+}
+
+/** A Find search the recruiter may open, as chrome-extension-api's searches lists it (2026-12-19). */
+export interface SearchOption {
+  id: string
+  name: string
+  job: { id: string; title: string | null; job_code: string | null } | null
+  mine: boolean
+  updated_at: string | null
+}
+
+/** Searches that match what was typed after the "@": name, job or Job ID; theirs first. */
+export function filterSearches(searches: SearchOption[], query: string, limit = 5): SearchOption[] {
+  const q = query.trim().toLowerCase()
+  const list = !q
+    ? searches
+    : searches.filter((s) => `${s.name} ${s.job?.title ?? ''} ${s.job?.job_code ?? ''}`.toLowerCase().includes(q))
+  return [...list.filter((s) => s.mine), ...list.filter((s) => !s.mine)].slice(0, limit)
+}
+
+/** A search's second line in the picker: its job, else that it has none, and when it last changed. */
+export function searchLine(s: SearchOption): string {
+  const job = s.job ? [s.job.title, s.job.job_code].filter(Boolean).join(' \u00b7 ') : 'No job'
+  return s.updated_at ? `${job} \u00b7 ${whenText(s.updated_at)}` : job
+}
+
+/** The search as a tag on a message: chips like a job's, sent apart. */
+export function searchTag(s: SearchOption): TurnJob {
+  return { id: s.id, title: s.name, job_code: null, kind: 'search' }
 }
 
 export function tagText(job: Pick<JobOption, 'title'>): string {

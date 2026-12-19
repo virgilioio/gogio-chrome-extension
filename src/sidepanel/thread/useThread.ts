@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { askWorker, BROWSER_PROGRESS, BROWSER_USER_STOP, type BrowserRunResponse } from '@/lib/messages'
-import { answerWord, isEnded, resumeOnOpen, type AgentResponse, type RunView, type ThreadListResponse, type ThreadSummary } from '@/lib/thread'
+import { showToast } from '@/ui/Toast'
+import { answerWord, isEnded, resumeOnOpen, type AgentResponse, type RunView, type ThreadListResponse, type ThreadSummary, type TurnJob, tagIds } from '@/lib/thread'
 
 export interface ThreadState {
   /** The conversation on screen, or none yet. */
@@ -8,7 +9,7 @@ export interface ThreadState {
   /** A call is in flight: Gio is working or a message is on its way. */
   busy: boolean
   /** The first message of a new conversation, sent and not yet answered. */
-  starting: { text: string; jobs: Array<{ id: string; title: string; job_code: string | null }> } | null
+  starting: { text: string; jobs: TurnJob[] } | null
   /** Lost touch with Gio: the words, and Retry carries on. */
   error: string | null
   recent: ThreadSummary[] | null
@@ -106,12 +107,12 @@ async function drive(first: AgentResponse, my: number) {
 }
 
 /** A message: starts a conversation or continues the one on screen. */
-export async function sendMessage(text: string, context: Record<string, unknown>, jobs: Array<{ id: string; title: string; job_code: string | null }>) {
+export async function sendMessage(text: string, context: Record<string, unknown>, jobs: TurnJob[]) {
   const my = ++seq
   const current = state.thread
   // A conversation goes on after Gio replied, stopped or failed; only one that never started is replaced.
   const continuing = !!current?.id
-  const jobIds = jobs.map((j) => j.id)
+  const { jobIds, searchIds } = tagIds(jobs)
   if (continuing && current) {
     if (current.pending?.kind === 'browser') void askWorker({ type: 'browser.stop' })
     // The message shows at once; the server's turn replaces it.
@@ -122,7 +123,7 @@ export async function sendMessage(text: string, context: Record<string, unknown>
       error: null,
       progress: null,
     })
-    const res = await askWorker<AgentResponse>({ type: 'agent', action: 'message', body: { run_id: current.id, text, context, jobs: jobIds } })
+    const res = await askWorker<AgentResponse>({ type: 'agent', action: 'message', body: { run_id: current.id, text, context, jobs: jobIds, searches: searchIds } })
     if (my !== seq) return
     if (!res.ok) {
       if (res.code === 'THREAD_FULL' || res.code === 'NOT_FOUND') {
@@ -139,9 +140,10 @@ export async function sendMessage(text: string, context: Record<string, unknown>
   await startThread(text, context, jobs, my)
 }
 
-async function startThread(text: string, context: Record<string, unknown>, jobs: Array<{ id: string; title: string; job_code: string | null }>, my: number) {
+async function startThread(text: string, context: Record<string, unknown>, jobs: TurnJob[], my: number) {
   set({ thread: null, starting: { text, jobs }, busy: true, error: null, progress: null })
-  const res = await askWorker<AgentResponse>({ type: 'agent', action: 'start', body: { message: text, context, jobs: jobs.map((j) => j.id) } })
+  const { jobIds, searchIds } = tagIds(jobs)
+  const res = await askWorker<AgentResponse>({ type: 'agent', action: 'start', body: { message: text, context, jobs: jobIds, searches: searchIds } })
   if (my !== seq) return
   if (!res.ok) {
     set({
@@ -269,6 +271,38 @@ export async function openThread(id: string) {
   else set({ thread: run, busy: false })
 }
 
+/**
+ * Deletes a conversation from the list (2026-12-19): it goes at once, with Undo in the
+ * toast. Nothing is erased, and the Find searches it worked on stay in Gio. Deleting the
+ * open conversation starts a new one; Undo brings it back.
+ */
+export async function removeThread(id: string) {
+  const before = state.recent
+  const wasOpen = state.thread?.id === id ? state.thread : null
+  set({ recent: before ? before.filter((t) => t.id !== id) : before })
+  if (wasOpen) newThread()
+  const res = await askWorker<{ removed: boolean }>({ type: 'agent', action: 'remove', body: { run_id: id } })
+  if (!res.ok) {
+    set({ recent: before })
+    if (wasOpen && !state.thread && !state.busy) set({ thread: wasOpen })
+    showToast({ text: 'Couldn\u2019t delete the conversation', action: { label: 'Retry', onClick: () => void removeThread(id) } })
+    return
+  }
+  showToast({ text: 'Conversation deleted', action: { label: 'Undo', onClick: () => void restoreThread(id, !!wasOpen) } })
+}
+
+export async function restoreThread(id: string, reopen = false) {
+  const res = await askWorker<{ run: RunView; thread: ThreadSummary }>({ type: 'agent', action: 'restore', body: { run_id: id } })
+  if (!res.ok) {
+    showToast({ text: 'Couldn\u2019t bring the conversation back', action: { label: 'Retry', onClick: () => void restoreThread(id, reopen) } })
+    return
+  }
+  const others = (state.recent ?? []).filter((t) => t.id !== res.data.thread.id)
+  const at = (t: ThreadSummary) => new Date(t.updated_at ?? t.created_at).getTime()
+  set({ recent: [...others, res.data.thread].sort((a, b) => at(b) - at(a)) })
+  if (reopen && !state.thread && !state.busy && !state.starting) set({ thread: res.data.run })
+}
+
 export async function loadRecent() {
   const res = await askWorker<ThreadListResponse>({ type: 'agent', action: 'list' })
   if (res.ok) set({ recent: res.data.threads, recentError: null })
@@ -299,5 +333,5 @@ export function useThread() {
     }
   }, [])
   const send = useCallback(sendMessage, [])
-  return { state, send, answer: answerQuestion, answerSend, stop: stopThread, retry: retryThread, note: noteToThread, patch: patchThread, fresh: newThread, open: openThread, loadRecent }
+  return { state, send, answer: answerQuestion, answerSend, stop: stopThread, retry: retryThread, note: noteToThread, patch: patchThread, fresh: newThread, open: openThread, loadRecent, remove: removeThread }
 }
