@@ -254,9 +254,8 @@ function showFrame() {
     ':host{all:initial}',
     '.frame{position:fixed;inset:0;border:3px solid #6F3FF5;border-radius:6px;box-shadow:inset 0 0 18px 2px rgba(111,63,245,.45),0 0 0 1px rgba(111,63,245,.25);pointer-events:none;opacity:0;animation:gio-in 220ms cubic-bezier(0.23,1,0.32,1) forwards, gio-glow 2.4s ease-in-out 220ms infinite;}',
     '.brow{position:fixed;top:0;left:50%;transform:translate(-50%,-4px);display:flex;align-items:center;gap:10px;padding:6px 6px 7px 14px;background:#6F3FF5;color:#fff;border-radius:0 0 12px 12px;box-shadow:0 6px 18px -6px rgba(13,13,9,.35);font:600 13px/18px Poppins,Inter,system-ui,sans-serif;pointer-events:auto;opacity:0;animation:gio-drop 220ms cubic-bezier(0.23,1,0.32,1) forwards;white-space:nowrap;}',
-    '.mark{display:inline-flex;align-items:center;gap:3px}',
-    '.mark i{display:block;width:7px;height:7px;border-radius:999px;background:#fff}',
-    '.mark b{display:block;width:5px;height:11px;border-radius:999px;background:#fff}',
+    '.mark{display:inline-flex;align-items:center}',
+    '.mark svg{display:block}',
     '.stop{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border:0;border-radius:8px;background:#0D0D09;color:#fff;font:600 12.5px/1 Poppins,Inter,system-ui,sans-serif;cursor:pointer;transition:transform 160ms cubic-bezier(0.23,1,0.32,1);}',
     '.stop:active{transform:scale(.97)}',
     '.stop:focus-visible{outline:2px solid #fff;outline-offset:2px}',
@@ -274,7 +273,8 @@ function showFrame() {
   const mark = document.createElement('span')
   mark.className = 'mark'
   mark.setAttribute('aria-hidden', 'true')
-  mark.innerHTML = '<i></i><b></b>'
+  // The Gio Glyph (the panel's GioGlyph: dot over pill), in white on the purple.
+  mark.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 27 20.4 29.7" width="11" height="16" fill="#fff" focusable="false"><circle cx="10.195" cy="37.191" r="9.895"/><rect x="6.863" y="47.578" width="13.231" height="8.832" rx="4.416"/></svg>'
   const words = document.createElement('span')
   words.textContent = BROW_TEXT
   const stop = document.createElement('button')
