@@ -125,3 +125,65 @@ body {
 }
 @keyframes gio-fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes gio-fade-out { from { opacity: 1; } to { opacity: 0; } }
+
+/* Gio idling in an empty conversation (Allan's gio-idle.svg, 2026-12-19): shapes and timings as sent. */
+.gio-idle .gi{transform-box:view-box}
+.gio-idle .gi-shadow{transform-origin:12.5px 58.6px;animation:gi-shadow 5s infinite}
+.gio-idle .gi-body{transform-origin:12.5px 56.4px;animation:gi-body 5s infinite}
+.gio-idle .gi-head{transform-origin:10.8px 47px;animation:gi-head 5s infinite}
+.gio-idle .gi-tail{transform-origin:11.9px 52px;animation:gi-tail 5s infinite}
+@keyframes gi-body{
+ 0%{transform:translateY(0) rotate(0) scale(1,1);animation-timing-function:ease-in-out}
+ 6%{transform:translateY(0) rotate(0) scale(1.025,.975);animation-timing-function:ease-in-out}
+ 12%{transform:translateY(0) rotate(0) scale(1,1);animation-timing-function:ease-out}
+ 17%{transform:translateY(0) rotate(0) scale(1.1,.87);animation-timing-function:cubic-bezier(.2,.7,.3,1)}
+ 25%{transform:translateY(-8px) rotate(0) scale(.94,1.07);animation-timing-function:ease-out}
+ 30%{transform:translateY(-9.5px) rotate(0) scale(1,1);animation-timing-function:cubic-bezier(.6,0,.9,.6)}
+ 36%{transform:translateY(0) rotate(0) scale(1.12,.85);animation-timing-function:ease-out}
+ 41%{transform:translateY(0) rotate(0) scale(.95,1.06);animation-timing-function:ease-in-out}
+ 45%{transform:translateY(0) rotate(0) scale(1,1);animation-timing-function:cubic-bezier(.2,.7,.3,1)}
+ 49%{transform:translateY(-3.8px) rotate(0) scale(.96,1.05);animation-timing-function:cubic-bezier(.6,0,.9,.6)}
+ 53%{transform:translateY(0) rotate(0) scale(1.09,.9);animation-timing-function:ease-out}
+ 57%{transform:translateY(0) rotate(0) scale(1,1);animation-timing-function:ease-in-out}
+ 62%{transform:translateY(0) rotate(-9deg) scale(1,1);animation-timing-function:ease-in-out}
+ 67%{transform:translateY(0) rotate(8deg) scale(1,1);animation-timing-function:ease-in-out}
+ 72%{transform:translateY(0) rotate(-6deg) scale(1,1);animation-timing-function:ease-in-out}
+ 77%{transform:translateY(0) rotate(4deg) scale(1,1);animation-timing-function:ease-in-out}
+ 81%{transform:translateY(0) rotate(0) scale(1,1)}
+ 100%{transform:translateY(0) rotate(0) scale(1,1)}
+}
+@keyframes gi-head{
+ 0%,33%{transform:translate(0,0) rotate(0)}
+ 37%{transform:translate(0,1.3px) rotate(0)}
+ 41%{transform:translate(0,-.5px) rotate(0)}
+ 45%,52%{transform:translate(0,0) rotate(0)}
+ 54%{transform:translate(0,.7px) rotate(0)}
+ 57%,60%{transform:translate(0,0) rotate(0)}
+ 64%{transform:translate(0,0) rotate(-5deg)}
+ 69%{transform:translate(0,0) rotate(6deg)}
+ 74%{transform:translate(0,0) rotate(-4deg)}
+ 79%{transform:translate(0,0) rotate(3deg)}
+ 84%{transform:translate(0,0) rotate(0)}
+ 89%{transform:translate(0,0) rotate(-7deg)}
+ 96%,100%{transform:translate(0,0) rotate(0)}
+}
+@keyframes gi-tail{
+ 0%,34%{transform:rotate(0)}
+ 37%{transform:rotate(14deg)}
+ 41%{transform:rotate(-4deg)}
+ 45%,82%{transform:rotate(0)}
+ 85%{transform:rotate(24deg)}
+ 88%{transform:rotate(-8deg)}
+ 91%{transform:rotate(22deg)}
+ 94%{transform:rotate(-6deg)}
+ 97%,100%{transform:rotate(0)}
+}
+@keyframes gi-shadow{
+ 0%,17%{transform:scale(1,1);opacity:.14}
+ 30%{transform:scale(.55,.55);opacity:.06}
+ 36%{transform:scale(1.15,1);opacity:.16}
+ 45%{transform:scale(1,1);opacity:.14}
+ 49%{transform:scale(.8,.8);opacity:.1}
+ 53%,100%{transform:scale(1,1);opacity:.14}
+}
+@media (prefers-reduced-motion:reduce){.gio-idle *{animation:none!important}}

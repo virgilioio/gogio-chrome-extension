@@ -383,6 +383,19 @@ export function isEnded(status: RunStatus): boolean {
   return status === 'done' || status === 'stopped' || status === 'failed'
 }
 
+/** How recent an unfinished conversation must be for the panel to come back to it on open. */
+export const RESUME_WINDOW_MS = 15 * 60_000
+
+/**
+ * The panel opens on a new conversation (Allan, 2026-12-19), with the earlier ones under the
+ * clock. The one exception is a conversation Gio is still in the middle of (working, or waiting
+ * for your word) touched in the last 15 minutes, so closing the panel never strands it.
+ */
+export function resumeOnOpen(threads: ThreadSummary[], now = Date.now()): string | null {
+  const live = threads.find((t) => !isEnded(t.status) && now - Date.parse(t.updated_at ?? t.created_at) <= RESUME_WINDOW_MS)
+  return live ? live.id : null
+}
+
 /** The words under a reply that ended a turn. */
 export function turnFooter(run: RunView, turn: Turn): string | null {
   const last = run.turns[run.turns.length - 1]?.n === turn.n

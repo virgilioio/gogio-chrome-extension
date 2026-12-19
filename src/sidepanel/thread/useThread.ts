@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { askWorker, BROWSER_PROGRESS, BROWSER_USER_STOP, type BrowserRunResponse } from '@/lib/messages'
-import { answerWord, isEnded, type AgentResponse, type RunView, type ThreadListResponse, type ThreadSummary } from '@/lib/thread'
+import { answerWord, isEnded, resumeOnOpen, type AgentResponse, type RunView, type ThreadListResponse, type ThreadSummary } from '@/lib/thread'
 
 export interface ThreadState {
   /** The conversation on screen, or none yet. */
@@ -275,7 +275,7 @@ export async function loadRecent() {
   else set({ recentError: res.error })
 }
 
-/** On the panel's first open: today's latest conversation comes back. */
+/** On the panel's first open: a new conversation, unless Gio is still in the middle of one (resumeOnOpen). */
 async function resumeLatest() {
   if (resumed) return
   resumed = true
@@ -283,10 +283,8 @@ async function resumeLatest() {
   const res = await askWorker<ThreadListResponse>({ type: 'agent', action: 'list' })
   if (my !== seq || !res.ok) return
   set({ recent: res.data.threads })
-  const today = new Date().toDateString()
-  const latest = res.data.threads.find((t) => new Date(t.updated_at ?? t.created_at).toDateString() === today)
-  if (!latest) return
-  await openThread(latest.id)
+  const live = resumeOnOpen(res.data.threads)
+  if (live) await openThread(live)
 }
 
 export function useThread() {

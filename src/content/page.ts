@@ -9,7 +9,7 @@
 // writes to someone; only the send steps, which carry the recruiter's word,
 // reach Connect and Message, and they send only the text they were given.
 import { MIN_PAGE_TEXT, PROFILE_SECTIONS, assembleText, clean, dropEchoedLines, isFoldLabel, type PageRead } from '@/lib/pageText'
-import { BROW_TEXT, ELEMENTS_MAX, SAVE_PDF_WORDS, isFilterAction, sameLabel, LABEL_MAX, PAGE_TEXT_MAX, cutText, elementLabel, gioChangesData, isCheckpoint, isSearchField, isWriteLabel, pageKindOf, roleOf, type PageElement, type PageState } from '@/lib/browser'
+import { BROW_TEXT, ELEMENTS_MAX, profileAddress, resultDetails, resultName, type CollectedPerson, SAVE_PDF_WORDS, isFilterAction, sameLabel, LABEL_MAX, PAGE_TEXT_MAX, cutText, elementLabel, gioChangesData, isCheckpoint, isSearchField, isWriteLabel, pageKindOf, roleOf, type PageElement, type PageState } from '@/lib/browser'
 
 declare global {
   interface Window {
@@ -31,6 +31,7 @@ type Message =
   | { type: 'gio.control'; on: boolean }
   | { type: 'gio.send'; action: 'connect' | 'message'; text: string }
   | { type: 'gio.savePdf' }
+  | { type: 'gio.collect' }
 
 // ---------- the profile reader (phase 1) ----------
 
@@ -694,6 +695,80 @@ async function savePdf(): Promise<{ note: string }> {
   return { note: 'clicked' }
 }
 
+// ---------- a search page's people (1.3.5, 2026-12-19) ----------
+
+/** The box LinkedIn draws one search result in: its list item, else the nearest block with the result's text. */
+function resultBox(link: HTMLElement): HTMLElement {
+  const li = link.closest<HTMLElement>('li')
+  if (li && li.innerText.length < 2000) return li
+  let el: HTMLElement = link
+  for (let i = 0; i < 6 && el.parentElement; i++) {
+    el = el.parentElement
+    if (el.innerText.length > 60 && el.querySelectorAll('a[href*="/in/"]').length <= 4) {
+      const parent = el.parentElement
+      if (!parent || parent.querySelectorAll('a[href*="/in/"]').length > 4) return el
+    }
+  }
+  return el
+}
+
+/** The name on a result: LinkedIn's hidden-from-readers span inside the title link, else the link's own text. */
+function nameIn(links: HTMLElement[]): string | null {
+  for (const a of links) {
+    const span = a.querySelector<HTMLElement>('span[aria-hidden="true"]')
+    const n = resultName(span?.innerText) ?? resultName(a.innerText.split('\n')[0])
+    if (n) return n
+  }
+  for (const a of links) {
+    const n = resultName(a.getAttribute('aria-label'))
+    if (n) return n
+  }
+  return null
+}
+
+/** LinkedIn's Next under the results, when it can still be pressed. */
+function hasNextPage(): boolean {
+  const next = Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label], button')).find((b) => {
+    const label = (b.getAttribute('aria-label') ?? b.innerText ?? '').trim().toLowerCase()
+    return /^(next|siguiente|pr[o\u00f3]xima|avan[c\u00e7]ar)$/.test(label)
+  })
+  return !!next && !next.disabled && next.getAttribute('aria-disabled') !== 'true'
+}
+
+/**
+ * The people on a LinkedIn people search page: each result's profile address, name, headline,
+ * place and LinkedIn's line under them. Read from the page as drawn, never clicked.
+ */
+async function collectPeople(): Promise<{ people: CollectedPerson[]; next: boolean; checkpoint: boolean; url: string }> {
+  const url = location.href
+  if (isCheckpoint(url, document.title, (document.body?.innerText ?? '').slice(0, 4000))) return { people: [], next: false, checkpoint: true, url }
+  if (pageKindOf(url) !== 'search') throw new Error('Gio reads people only from a LinkedIn people search.')
+  const root = (document.querySelector('main') ?? document.body) as HTMLElement
+  const links = () => Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href*="/in/"]')).filter((a) => profileAddress(a.getAttribute('href')))
+  // LinkedIn draws the results after the page loads: wait for them, or for its "No results" note.
+  await waitFor(() => (links().length || /no results found|sin resultados|nenhum resultado/i.test(root.innerText) ? true : null), 8000, 200)
+  const byUrl = new Map<string, HTMLAnchorElement[]>()
+  for (const a of links()) {
+    const u = profileAddress(a.getAttribute('href'))!
+    const list = byUrl.get(u) ?? []
+    list.push(a)
+    byUrl.set(u, list)
+  }
+  const people: CollectedPerson[] = []
+  const claimed = new Set<HTMLElement>()
+  for (const [linkedinUrl, anchors] of byUrl) {
+    const box = resultBox(anchors[0])
+    // A second profile link inside a result already read (a mutual connection) is not a result.
+    if (claimed.has(box)) continue
+    const name = nameIn(anchors)
+    if (!name) continue
+    claimed.add(box)
+    const lines = (box.innerText ?? '').split('\n')
+    people.push({ name, linkedin_url: linkedinUrl, ...resultDetails(name, lines) })
+  }
+  return { people, next: hasNextPage(), checkpoint: false, url }
+}
+
 // ---------- the handler ----------
 
 async function handle(message: Message): Promise<unknown> {
@@ -727,6 +802,8 @@ async function handle(message: Message): Promise<unknown> {
       return { ok: true }
     case 'gio.savePdf':
       return { ok: true, ...(await savePdf()) }
+    case 'gio.collect':
+      return { ok: true, ...(await collectPeople()) }
     case 'gio.send':
       return { ok: true, ...(message.action === 'connect' ? await sendConnection(message.text) : await sendMessage(message.text)), page: pageState() }
     default:

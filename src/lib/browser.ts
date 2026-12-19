@@ -50,8 +50,8 @@ export const PAGE_TEXT_MAX = 14_000
 export const ELEMENTS_MAX = 120
 export const LABEL_MAX = 80
 
-/** Profiles Gio may open in one conversation; the server keeps the same number. */
-export const OPENS_PER_THREAD = 25
+/** Profiles Gio may open in one conversation; the server keeps the same number (60 since 1.3.5). */
+export const OPENS_PER_THREAD = 60
 
 /** `https://www.linkedin.com/...` (Recruiter under /talent included) or `https://app.gogio.io/...`, else null. */
 export function openableUrl(raw: unknown): string | null {
@@ -236,6 +236,8 @@ export function browserProgress(call: BrowserCall, phase: 'pause' | 'run' | 'rea
       return 'Sending the message\u2026'
     case 'save_people':
       return 'Saving people\u2026'
+    case 'collect_search':
+      return 'Reading the search in the background\u2026'
     default:
       return 'Working in the tab\u2026'
   }
@@ -394,4 +396,119 @@ export function saveSummaryText(outcomes: SaveOutcome[], label: string): string 
   if (failed) bits.push(`${failed} could not be saved`)
   if (notRun) bits.push(`${notRun} not reached`)
   return bits.length ? bits.join(' \u00b7 ') : `Nothing saved to ${label}`
+}
+
+// ---------- a whole search in one step, in Gio's background tab (1.3.5, 2026-12-19) ----------
+// The server's collect_search: the extension turns a LinkedIn people search's pages in Gio's
+// own tab (a tab group named Gio, beside the recruiter's) and reads the people off each one.
+// Searching with filters and sending stay in the recruiter's tab, in sight.
+
+/** The tab group Gio's background tab sits in. */
+export const GIO_GROUP_TITLE = 'Gio'
+
+/** Pages one collect reads at most; the server asks for 1 to 5. */
+export const COLLECT_PAGES_MAX = 5
+
+/** Page n of a LinkedIn people search: its address with `page` set (page 1 has none). */
+export function searchPageUrl(base: string, n: number): string | null {
+  let u: URL
+  try {
+    u = new URL(base)
+  } catch {
+    return null
+  }
+  if (!/(^|\.)linkedin\.com$/.test(u.hostname) || !/^\/search\/results\/people\/?$/.test(u.pathname)) return null
+  if (n > 1) u.searchParams.set('page', String(Math.floor(n)))
+  else u.searchParams.delete('page')
+  u.hash = ''
+  return u.toString()
+}
+
+/** A profile address cleaned to https://www.linkedin.com/in/slug, or null (search links, Recruiter, other sites). */
+export function profileAddress(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  try {
+    const u = new URL(raw, 'https://www.linkedin.com')
+    if (!/(^|\.)linkedin\.com$/.test(u.hostname)) return null
+    const m = /^\/in\/([^/?#]+)/.exec(u.pathname)
+    if (!m || m[1] === 'me') return null
+    return `https://www.linkedin.com/in/${m[1]}`
+  } catch {
+    return null
+  }
+}
+
+/** A result's name as LinkedIn draws it, without "View ... profile", the degree or a status badge. */
+export function resultName(raw: string | null | undefined): string | null {
+  let t = (raw ?? '').replace(/\s+/g, ' ').trim()
+  t = t.replace(/^(view|ver|visualizar)\s+(el\s+perfil\s+de\s+|o\s+perfil\s+de\s+)?/i, '')
+  t = t.replace(/[\u2019']s\s+profile$/i, '').replace(/\s+profile$/i, '')
+  t = t.replace(/\s*[\u2022\u00b7]\s*(1st|2nd|3rd\+?|1\.?\u00ba|2\.?\u00ba|3\.?\u00ba|1er|2\.?o|3er|3\.?o\+?)\b.*$/i, '')
+  t = t.replace(/\s*(1st|2nd|3rd\+?)\s*degree connection.*$/i, '')
+  t = t.trim()
+  if (!t || /^linkedin member$|^miembro de linkedin$|^membro do linkedin$/i.test(t)) return null
+  return t.length > 120 ? t.slice(0, 120) : t
+}
+
+const NOISE_LINE = [
+  /^[\u2022\u00b7]?\s*(1st|2nd|3rd\+?|1\.?\u00ba|2\.?\u00ba|3\.?\u00ba|1er|3er)\s*$/i,
+  /degree connection|conexi[o\u00f3]n de (1er|2\.?\u00ba|3er)|grau/i,
+  /^(view|ver|visualizar)\b.*(profile|perfil)/i,
+  /^(connect|message|follow|following|pending|conectar|mensaje|enviar mensaje|seguir|siguiendo|pendiente|mensagem|seguindo|pendente|inmail|save|guardar|salvar)$/i,
+  /mutual connection|other mutual|contactos? en com[u\u00fa]n|conexi[o\u00f3]n(es)? en com[u\u00fa]n|conex[o\u00f5]es em comum/i,
+  /^status is|^estado:|^status:/i,
+  /\bfollowers?$|seguidores$/i,
+  /^(premium|open to work|hiring|disponible para trabajar|contratando)$/i,
+]
+
+/** The lines under a result's name: its headline, place and the line LinkedIn adds (Current:, Past:, Skills:...). */
+export function resultDetails(name: string, lines: string[]): { title: string | null; location: string | null; snippet: string | null } {
+  const key = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase()
+  const n = key(name)
+  const kept: string[] = []
+  for (const raw of lines) {
+    const line = raw.replace(/\s+/g, ' ').trim()
+    if (!line || line.length < 2) continue
+    const k = key(line)
+    if (k === n || k.startsWith(`${n} `) || resultName(line) === name) continue
+    if (NOISE_LINE.some((re) => re.test(line))) continue
+    if (kept.some((x) => key(x) === k)) continue
+    kept.push(line.length > 160 ? line.slice(0, 160) : line)
+  }
+  const labelled = /^(current|past|summary|skills|actual|anterior|resumen|aptitudes|atual|passado|resumo|compet[e\u00ea]ncias)\s*:/i
+  const snippetAt = kept.findIndex((l) => labelled.test(l))
+  const plain = kept.filter((_, i) => i !== snippetAt)
+  return {
+    title: plain[0] ?? null,
+    location: plain[1] ?? null,
+    snippet: snippetAt >= 0 ? kept[snippetAt] : (plain[2] ?? null),
+  }
+}
+
+/** One person read off a search page, as the server's collect_search takes them. */
+export interface CollectedPerson {
+  name: string
+  linkedin_url: string
+  title: string | null
+  location: string | null
+  snippet: string | null
+}
+
+/** "Reading page 2 of 3 in the background · 14 people so far". */
+export function collectProgressText(page: number, pages: number, found: number): string {
+  const head = pages > 1 ? `Reading page ${page} of ${pages} of the search in the background` : 'Reading the search in the background'
+  return found ? `${head} \u00b7 ${found} ${found === 1 ? 'person' : 'people'} so far` : head
+}
+
+/** People from several pages, each once, in the order the search showed them. */
+export function mergePeople(into: CollectedPerson[], more: CollectedPerson[], max = 50): CollectedPerson[] {
+  const seen = new Set(into.map((p) => p.linkedin_url))
+  const out = [...into]
+  for (const p of more) {
+    if (out.length >= max) break
+    if (seen.has(p.linkedin_url)) continue
+    seen.add(p.linkedin_url)
+    out.push(p)
+  }
+  return out
 }

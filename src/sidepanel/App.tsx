@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import { Button } from '@/ui/Button'
 import { Card } from '@/ui/Card'
 import { Plus } from '@/ui/icons'
+import { GioIdle } from '@/ui/GioIdle'
 import { Toaster } from '@/ui/Toast'
 import { useAuth } from './useAuth'
 import { pageKind, useActivePage } from './useActivePage'
@@ -86,9 +87,15 @@ function Notice({ title, body, action }: { title: string; body: string; action?:
   )
 }
 
-/** An empty conversation is the bare wall: the strip above, the suggestions and the box below say what to do. */
+/** An empty conversation: Gio idling over the question, the suggestions and the box below (Allan, 2026-12-19). */
 function EmptyThread() {
-  return <div className="h-full" data-empty-thread />
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-3 px-6 pb-8 text-center" data-empty-thread>
+      <GioIdle className="text-[#0d0d09]" />
+      <h2 className="m-0 mt-1.5 text-[16px] font-medium leading-snug text-[#0d0d09]">Who are we looking for today?</h2>
+      <p className="m-0 text-[13px] text-[#5A6072]">Search, shortlist and reach out, right here.</p>
+    </div>
+  )
 }
 
 /** The round + beside the clock: a brand new conversation. */

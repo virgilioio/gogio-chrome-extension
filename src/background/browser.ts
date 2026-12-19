@@ -6,11 +6,19 @@
 // email being written. That tab stays the conversation's even if the recruiter switches away.
 // While Gio works, the page shows a purple frame and a brow with Stop (the content script);
 // Stop there, or the recruiter clicking or typing on the page, halts the batch.
+//
+// 1.3.5 (2026-12-19, Allan: "use hidden tabs to do research ... instead of having EVERYTHING
+// happen in sight of the user"): the bulk work runs in Gio's own background tab, in a tab group
+// named Gio beside the recruiter's tab: reading a search's pages (collect_search) and saving
+// people in full. One tab, one page at a time, at a person's pace: LinkedIn counts views from
+// any tab. Searching with filters and sending stay in the recruiter's tab, in sight. The
+// recruiter can click into the Gio tab to watch; the frame shows there too.
 import { BROWSER_PROGRESS, BROWSER_TAB, BROWSER_USER_STOP, type WorkTabInfo } from '@/lib/messages'
 import type { PageRead } from '@/lib/pageText'
-import { NEW_TAB_URL, STOPPED_TEXT, TOOK_OVER_TEXT, adoptsTab, browserProgress, needsBrowse, openableUrl, pageKindOf, pauseFor, pauseKindFor, personForSave, saveProgressText, type BrowserCall, type BrowserResult, type PageState, type SaveOutcome, type SaveRow, type SaveTarget } from '@/lib/browser'
+import { COLLECT_PAGES_MAX, GIO_GROUP_TITLE, NEW_TAB_URL, collectProgressText, mergePeople, searchPageUrl, type CollectedPerson, STOPPED_TEXT, TOOK_OVER_TEXT, adoptsTab, browserProgress, needsBrowse, openableUrl, pageKindOf, pauseFor, pauseKindFor, personForSave, saveProgressText, type BrowserCall, type BrowserResult, type PageState, type SaveOutcome, type SaveRow, type SaveTarget } from '@/lib/browser'
 
 const TAB_KEY = 'gio.work.tab'
+const BG_KEY = 'gio.bg.tab'
 const LOAD_TIMEOUT_MS = 25_000
 const CHECKPOINT_TEXT = 'LinkedIn asked for a security check. Finish it in the tab, then tell Gio to continue.'
 
@@ -131,6 +139,79 @@ async function runTab(runId: string, deps: BrowserDeps, firstUrl: string | null)
   return tabId
 }
 
+interface StoredBg {
+  tabId: number
+  windowId: number
+}
+
+/** Gio's background tab, when it still exists. */
+async function bgTab(): Promise<StoredBg | null> {
+  const got = await chrome.storage.session.get(BG_KEY)
+  const t = got[BG_KEY] as StoredBg | undefined
+  if (!t || typeof t.tabId !== 'number') return null
+  const tab = await tabInfo(t.tabId)
+  if (!tab || tab.id == null) {
+    await chrome.storage.session.remove(BG_KEY)
+    return null
+  }
+  return { tabId: tab.id, windowId: tab.windowId }
+}
+
+/**
+ * Gio's own tab for bulk work: opened in the background beside the recruiter's tab (never in
+ * front), in a tab group named Gio, and kept for the next batch. Grouping is a nicety: a
+ * browser that refuses it still gets the tab.
+ */
+async function gioTab(): Promise<number> {
+  const existing = await bgTab()
+  if (existing) return existing.tabId
+  const work = await workTab()
+  const [current] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
+  const anchor = work ? await tabInfo(work.tabId) : current ?? null
+  // Opened blank, then sent to the page like every later step, so the first load is a normal navigation.
+  const created = await chrome.tabs.create({
+    url: 'about:blank',
+    active: false,
+    ...(anchor && anchor.id != null ? { windowId: anchor.windowId, index: anchor.index + 1 } : {}),
+  })
+  if (created.id == null) throw new StepError('Gio could not open its tab.', 'NO_TAB')
+  await chrome.storage.session.set({ [BG_KEY]: { tabId: created.id, windowId: created.windowId } satisfies StoredBg })
+  try {
+    const groupId = await chrome.tabs.group({ tabIds: created.id, createProperties: { windowId: created.windowId } })
+    await chrome.tabGroups.update(groupId, { title: GIO_GROUP_TITLE, color: 'purple', collapsed: false })
+  } catch (err) {
+    console.warn('[gio-helper] tab group:', err instanceof Error ? err.message : err)
+  }
+  return created.id
+}
+
+/** Gio's tab goes away once Gio is done, unless the recruiter is looking at it. */
+async function closeGioTab(): Promise<void> {
+  const bg = await bgTab()
+  if (!bg) return
+  const tab = await tabInfo(bg.tabId)
+  if (tab?.active) return
+  await chrome.storage.session.remove(BG_KEY)
+  try {
+    await chrome.tabs.remove(bg.tabId)
+  } catch {
+    // Already closed.
+  }
+}
+
+/** A security check in Gio's tab: bring it to the front so the recruiter can finish it. */
+async function showTab(tabId: number): Promise<void> {
+  const tab = await tabInfo(tabId)
+  if (!tab) return
+  try {
+    if (tab.groupId != null && tab.groupId >= 0) await chrome.tabGroups.update(tab.groupId, { collapsed: false })
+  } catch {
+    // No groups here.
+  }
+  await chrome.tabs.update(tabId, { active: true })
+  await chrome.windows.update(tab.windowId, { focused: true })
+}
+
 /** Gio's frame and cursor on the page, drawn again after every page load. */
 async function takeControl(tabId: number, deps: BrowserDeps) {
   await deps.ensureContentScript(tabId)
@@ -246,6 +327,8 @@ async function runOne(runId: string, call: BrowserCall, deps: BrowserDeps): Prom
       if (reply.page?.checkpoint) return checkpointResult(call.id, reply.page)
       return { id: call.id, ok: true, page: null, error: null, code: null, note: reply.note }
     }
+    case 'collect_search':
+      return await collectSearch(call, deps, (text) => deps.broadcast({ type: BROWSER_PROGRESS, runId, callId: call.id, text }))
     case 'save_people': {
       const rows = (Array.isArray(call.input.rows) ? call.input.rows : []) as SaveRow[]
       const target = (call.input.target ?? { kind: 'pool' }) as SaveTarget
@@ -255,6 +338,51 @@ async function runOne(runId: string, call: BrowserCall, deps: BrowserDeps): Prom
     default:
       throw new StepError(`Gio does not know the step ${call.name}.`, 'UNKNOWN')
   }
+}
+
+/**
+ * A whole LinkedIn people search in one step (collect_search, 1.3.5): its pages turned one by
+ * one in Gio's background tab, at a person's pace, and the people read off each. Stops at the
+ * last page, on Stop, or on a security check (then the tab comes to the front).
+ */
+export async function collectSearch(call: BrowserCall, deps: BrowserDeps, progress: (text: string) => void): Promise<BrowserResult> {
+  const base = typeof call.input.url === 'string' ? call.input.url : ''
+  const pages = Math.max(1, Math.min(COLLECT_PAGES_MAX, Math.round(Number(call.input.pages) || 1)))
+  const first = searchPageUrl(base, 1)
+  if (!first) throw new StepError('Gio reads only LinkedIn people searches.', 'BAD_URL')
+  let people: CollectedPerson[] = []
+  let read = 0
+  let stoppedWhy: string | null = null
+  progress(collectProgressText(1, pages, 0))
+  const tabId = await gioTab()
+  for (let n = 1; n <= pages; n++) {
+    if (stopped || tookOver) {
+      stoppedWhy = tookOver ? TOOK_OVER_TEXT : STOPPED_TEXT
+      break
+    }
+    if (n > 1) {
+      // A person reads a page of results before turning to the next.
+      await wait(pauseFor('profile'))
+      if (stopped || tookOver) {
+        stoppedWhy = tookOver ? TOOK_OVER_TEXT : STOPPED_TEXT
+        break
+      }
+    }
+    progress(collectProgressText(n, pages, people.length))
+    await navigate(tabId, searchPageUrl(base, n)!, deps)
+    const reply = await deps.askTab<{ people: CollectedPerson[]; next: boolean; checkpoint: boolean }>(tabId, { type: 'gio.collect' })
+    needReply(reply)
+    if (reply.checkpoint) {
+      await showTab(tabId)
+      const page: PageState = { url: searchPageUrl(base, n)!, title: '', kind: 'search', text: '', elements: [], checkpoint: true, person: null }
+      return { id: call.id, ok: false, page, error: CHECKPOINT_TEXT, code: 'CHECKPOINT', note: JSON.stringify({ people, pages: read, stopped: CHECKPOINT_TEXT }) }
+    }
+    read = n
+    people = mergePeople(people, Array.isArray(reply.people) ? reply.people : [])
+    if (!reply.people?.length || !reply.next || people.length >= 50) break
+  }
+  progress(collectProgressText(read || 1, pages, people.length))
+  return { id: call.id, ok: true, page: null, error: null, code: null, note: JSON.stringify({ people, pages: read, stopped: stoppedWhy }) }
 }
 
 const PDF_WAIT_MS = 25_000
@@ -268,6 +396,7 @@ const PDF_WAIT_MS = 25_000
 export async function saveProfiles(runId: string, rows: SaveRow[], target: SaveTarget, deps: BrowserDeps, progress: (text: string) => void): Promise<SaveOutcome[]> {
   const out: SaveOutcome[] = []
   let halt: string | null = null
+  let front = false
   const n = rows.length
   for (let i = 0; i < n; i++) {
     const row = rows[i]
@@ -297,12 +426,21 @@ export async function saveProfiles(runId: string, rows: SaveRow[], target: SaveT
         out.push({ ...base, error: halt })
         continue
       }
-      const tabId = await runTab(runId, deps, url)
+      // In Gio's background tab (1.3.5); back in the conversation's own tab if LinkedIn
+      // showed nothing there (a page that draws only when looked at).
+      let tabId = front ? await runTab(runId, deps, url) : await gioTab()
       await navigate(tabId, url, deps)
       progress(saveProgressText('read', row.name, i + 1, n))
-      const page = await readState(tabId, deps)
+      let page = await readState(tabId, deps)
+      if (!front && !page.checkpoint && page.kind === 'profile' && blankPage(page)) {
+        front = true
+        tabId = await runTab(runId, deps, url)
+        await navigate(tabId, url, deps)
+        page = await readState(tabId, deps)
+      }
       if (page.checkpoint) {
         halt = CHECKPOINT_TEXT
+        await showTab(tabId)
         out.push({ ...base, browsed: true, error: halt })
         continue
       }
@@ -341,6 +479,12 @@ export async function saveFromCard(runId: string, rows: SaveRow[], target: SaveT
   stopped = false
   return await saveProfiles(runId, rows, target, deps, progress)
 }
+
+/** A profile that drew next to nothing in the background tab: its text is a few words at most. */
+function blankPage(page: PageState): boolean {
+  return page.text.replace(/\s+/g, ' ').trim().length < BLANK_PAGE_TEXT
+}
+const BLANK_PAGE_TEXT = 120
 
 function sameProfile(a: string, b: string): boolean {
   const slug = (u: string) => {
@@ -415,6 +559,9 @@ export async function idleBrowser(deps: BrowserDeps) {
   tookOver = false
   const tab = await workTab()
   if (tab) await deps.askTab(tab.tabId, { type: 'gio.control', on: false })
+  const bg = await bgTab()
+  if (bg) await deps.askTab(bg.tabId, { type: 'gio.control', on: false })
+  await closeGioTab()
 }
 
 export async function showWorkTab(): Promise<boolean> {
