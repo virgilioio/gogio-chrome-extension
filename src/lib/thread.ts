@@ -62,7 +62,18 @@ export interface Step {
   data?: ListData
   /** People Gio saved in this step: the "added to Gio ATS" toast. */
   added?: StepAdded
+  /** What this step changed in Gio ATS, for its Undo (1.4.0). */
+  undo?: StepUndo
+  /** Undo was pressed and went through. */
+  undone?: boolean
 }
+
+/** The server's record of what a step changed in Gio ATS; the panel only reads its kind and names. */
+export type StepUndo =
+  | { kind: 'move'; job_id: string; items: Array<{ candidate_id: string; name: string }> }
+  | { kind: 'reject'; job_id: string; items: Array<{ candidate_id: string; name: string }> }
+  | { kind: 'comment'; ids: string[] }
+  | { kind: 'tag'; tag_id: string; tag: string; candidate_ids: string[] }
 
 export interface StepAdded {
   count: number
@@ -146,7 +157,37 @@ export interface PendingSend {
   version?: string | null
 }
 
-export type PendingView = AgentQuestion | PendingBrowser | PendingSend
+export type RejectEmail = 'soon' | 'morning' | 'none'
+
+/** A rejection waiting for your word (1.4.0): who, why and the email, all yours to change. */
+export interface PendingReject {
+  kind: 'reject'
+  id: string
+  job_id: string
+  job_title: string | null
+  people: Array<{ candidate_id: string; name: string; email: string | null; stage_name: string | null; upcoming_interviews: number }>
+  skipped: Array<{ name: string; why: string }>
+  reasons: Array<{ id: string; name: string }>
+  templates: Array<{ id: string; name: string; subject: string | null; reason_id: string | null }>
+  reason_id: string | null
+  template_id: string | null
+  email: RejectEmail
+  note: string | null
+  /** Who the email goes from; null when nobody can send it (the card offers no email). */
+  sender: string | null
+  morning_at: string | null
+}
+
+/** What Reject sends back: only what the card offered. */
+export interface RejectAnswer {
+  candidate_ids: string[]
+  reason_id: string
+  template_id: string | null
+  email: RejectEmail
+  note: string | null
+}
+
+export type PendingView = AgentQuestion | PendingBrowser | PendingSend | PendingReject
 
 export interface RunView {
   id: string
@@ -221,6 +262,8 @@ export function pageContext(url: string | null, title: string | null, person: Li
   if (person) ctx.person = person
   if (candidate) ctx.candidate_id = candidate.id
   if (kind === 'profile' && url) ctx.linkedin_url = url
+  // On Gio ATS the address names the job and candidate in front of you (1.4.0).
+  if (kind === 'gio' && url) ctx.page_url = url.slice(0, 400)
   const words = kind === 'search' ? searchWords(url) : null
   if (words) ctx.page_title = words
   else if (title && kind !== 'profile') ctx.page_title = title.replace(/\s*[|–-]\s*LinkedIn\s*$/i, '').slice(0, 120)
@@ -471,8 +514,87 @@ export function sendCounter(text: string, max: number): { text: string; over: bo
 }
 
 /** The pending thing is one the recruiter answers (a question or a draft), not one the extension runs. */
-export function pendingNeedsYou(p: PendingView | null | undefined): p is AgentQuestion | PendingSend {
-  return !!p && (p.kind === 'ask' || p.kind === 'send')
+export function pendingNeedsYou(p: PendingView | null | undefined): p is AgentQuestion | PendingSend | PendingReject {
+  return !!p && (p.kind === 'ask' || p.kind === 'send' || p.kind === 'reject')
+}
+
+// ---------- acting in Gio ATS (1.4.0) ----------
+
+/** The card's title: "Reject Priya Raman" or "Reject 3 people", and the job under it. */
+export function rejectTitle(p: PendingReject, chosen: number): string {
+  if (p.people.length === 1) return `Reject ${p.people[0].name}`
+  return chosen === 1 ? 'Reject 1 person' : `Reject ${chosen} people`
+}
+
+/** The Reject button: names the count, never "Confirm". */
+export function rejectButton(chosen: number): string {
+  return chosen === 1 ? 'Reject 1' : `Reject ${chosen}`
+}
+
+/** "Today at 9:00" etc. for the morning option, in the panel's own time zone. */
+export function morningLabel(iso: string | null, now = new Date()): string {
+  if (!iso) return 'Tomorrow 9 AM'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return 'Tomorrow 9 AM'
+  // "9 AM" on the hour, "9:30 AM" otherwise: short enough for the segmented control.
+  const time = d.getMinutes() === 0 ? d.toLocaleTimeString('en-US', { hour: 'numeric' }) : d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+  const day = new Date(now)
+  day.setHours(0, 0, 0, 0)
+  const diff = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() - day.getTime()) / 86_400_000)
+  const when = diff <= 0 ? 'Today' : diff === 1 ? 'Tomorrow' : d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+  return `${when} ${time}`
+}
+
+/** The email choices on the card, with the morning time in words. */
+export function rejectEmailOptions(p: PendingReject): Array<{ value: RejectEmail; label: string; disabled: boolean }> {
+  const canEmail = !!p.sender && p.templates.length > 0
+  return [
+    { value: 'soon', label: 'In 2 min', disabled: !canEmail },
+    { value: 'morning', label: morningLabel(p.morning_at).replace(/^(Today|Tomorrow) /, ''), disabled: !canEmail },
+    { value: 'none', label: 'No email', disabled: false },
+  ]
+}
+
+/** The line under the email choice: from whom, or why there's no email. */
+export function rejectEmailHint(p: PendingReject, email: RejectEmail, chosen: Array<{ email: string | null }>): string {
+  if (!p.sender) return 'No email: nobody on this job has Gmail connected to send it.'
+  if (!p.templates.length) return 'No email: this workspace has no rejection templates.'
+  if (email === 'none') return 'They won\u2019t be told by email.'
+  const missing = chosen.filter((c) => !c.email).length
+  const when = email === 'soon' ? 'In 2 minutes' : morningLabel(p.morning_at).replace(/ (\d)/, ' at $1')
+  const from = `${when} \u00b7 from ${p.sender}`
+  return missing ? `${from} \u00b7 ${missing === 1 ? '1 has no email address' : `${missing} have no email address`} and won't be emailed` : from
+}
+
+/** Interviews Undo won't bring back: said on the card before Reject. */
+export function interviewWarning(people: Array<{ upcoming_interviews: number }>): string | null {
+  const n = people.reduce((sum, p) => sum + (p.upcoming_interviews || 0), 0)
+  if (!n) return null
+  return n === 1 ? '1 upcoming interview will be cancelled. Undo won\u2019t bring it back.' : `${n} upcoming interviews will be cancelled. Undo won\u2019t bring them back.`
+}
+
+/** Whether Reject can be pressed, and the answer it sends. */
+export function rejectAnswer(p: PendingReject, chosen: string[], reasonId: string | null, templateId: string | null, email: RejectEmail, note: string): { ok: true; answer: RejectAnswer } | { ok: false; why: string } {
+  const ids = chosen.filter((id) => p.people.some((x) => x.candidate_id === id))
+  if (!ids.length) return { ok: false, why: 'Tick at least one person.' }
+  if (!reasonId || !p.reasons.some((r) => r.id === reasonId)) return { ok: false, why: 'Pick a reason.' }
+  const send = p.sender ? email : 'none'
+  const template = templateId && p.templates.some((t) => t.id === templateId) ? templateId : null
+  if (send !== 'none' && !template) return { ok: false, why: 'Pick the email, or choose not to email.' }
+  return { ok: true, answer: { candidate_ids: ids, reason_id: reasonId, template_id: send === 'none' ? null : template, email: send, note: note.trim() ? note.trim().slice(0, 1000) : null } }
+}
+
+/** Steps of a turn that changed Gio ATS: each shows its line with Undo. */
+export function actionSteps(steps: Step[]): Step[] {
+  return steps.filter((s) => !!s.undo && (s.state === 'done' || s.state === 'failed'))
+}
+
+/** What Undo does, said in its tooltip: "Move 3 people back", "Restore Priya Raman". */
+export function undoHint(u: StepUndo): string {
+  if (u.kind === 'move') return u.items.length === 1 ? `Move ${u.items[0].name} back` : `Move ${u.items.length} people back`
+  if (u.kind === 'reject') return u.items.length === 1 ? `Restore ${u.items[0].name} and cancel the email` : `Restore ${u.items.length} people and cancel the emails`
+  if (u.kind === 'comment') return 'Take the comment back'
+  return `Take the ${u.tag} tag off`
 }
 
 /** "2h ago", "Yesterday", "Dec 16" for the recent list. */

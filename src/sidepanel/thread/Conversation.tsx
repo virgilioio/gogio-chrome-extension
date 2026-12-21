@@ -3,10 +3,12 @@ import { Button } from '@/ui/Button'
 import { GioMark } from '@/ui/GioMark'
 import { Markdown } from '@/ui/Markdown'
 import { Check, ChevronDown, MousePointer, Send } from '@/ui/icons'
-import { COMPOSE_EVENT, addedToastText, foldedSteps, newAddedSteps, isEnded, planOf, sendCardWords, sendCounter, stepsOfTurn, tagSegments, workingLine, yesLabel, type AgentQuestion, type PendingSend, type RunView, type Step, type Turn } from '@/lib/thread'
+import { COMPOSE_EVENT, actionSteps, interviewWarning, rejectAnswer, rejectButton, rejectEmailHint, rejectEmailOptions, rejectTitle, undoHint, type PendingReject, type RejectAnswer, type RejectEmail, addedToastText, foldedSteps, newAddedSteps, isEnded, planOf, sendCardWords, sendCounter, stepsOfTurn, tagSegments, workingLine, yesLabel, type AgentQuestion, type PendingSend, type RunView, type Step, type Turn } from '@/lib/thread'
 import { ListCard } from './ListCard'
 import { showToast } from '@/ui/Toast'
 import { askWorker } from '@/lib/messages'
+import { Select } from '@/ui/Field'
+import { isUndoing } from './useThread'
 
 function Glyph({ step }: { step: Step }) {
   if (step.state === 'running' && step.kind === 'browser') return <MousePointer className="h-3 w-3 text-virgilio-purple" />
@@ -183,6 +185,142 @@ function SendCard({ p, busy, onAnswer }: { p: PendingSend; busy: boolean; onAnsw
   )
 }
 
+/**
+ * A rejection waiting for your word (1.4.0): who (tick to leave someone out), the
+ * reason, the email (in 2 minutes, tomorrow at 9:00 or none) and its template, a note
+ * for the team. Reject does exactly what the card shows; Skip rejects nobody.
+ */
+function RejectCard({ p, busy, onAnswer }: { p: PendingReject; busy: boolean; onAnswer: (yes: boolean, answer: RejectAnswer | null) => void }) {
+  const [chosen, setChosen] = useState<string[]>(() => p.people.map((x) => x.candidate_id))
+  const [reasonId, setReasonId] = useState<string>(p.reason_id ?? '')
+  const [templateId, setTemplateId] = useState<string>(p.template_id ?? '')
+  const [email, setEmail] = useState<RejectEmail>(p.email)
+  const [note, setNote] = useState(p.note ?? '')
+  const [tried, setTried] = useState(false)
+  const picked = p.people.filter((x) => chosen.includes(x.candidate_id))
+  const options = rejectEmailOptions(p)
+  const check = rejectAnswer(p, chosen, reasonId || null, templateId || null, email, note)
+  const warning = interviewWarning(picked)
+  const toggle = (id: string) => setChosen((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]))
+  const pickReason = (id: string) => {
+    setReasonId(id)
+    // A template tied to the reason takes over, as the Reject dialog does.
+    const tied = p.templates.find((t) => t.reason_id === id)
+    if (tied) setTemplateId(tied.id)
+  }
+  const press = () => {
+    setTried(true)
+    if (check.ok) onAnswer(true, check.answer)
+  }
+  return (
+    <div className="gio-arrive rounded-xl border border-virgilio-purple/40 bg-white p-3" role="group" aria-label={rejectTitle(p, picked.length)} data-reject-card>
+      <div className="text-[14px] font-medium leading-[20px]">{rejectTitle(p, picked.length)}</div>
+      {p.job_title && <div className="truncate text-[12px] leading-[18px] text-virgilio-muted">{p.job_title}</div>}
+      {p.people.length > 1 && (
+        <ul className="mt-2 max-h-[180px] divide-y divide-virgilio-border overflow-y-auto rounded-lg border border-virgilio-border" data-reject-people>
+          {p.people.map((x) => (
+            <li key={x.candidate_id} className="flex items-start gap-2.5 px-2.5 py-1.5">
+              <input
+                type="checkbox"
+                className="mt-[3px] h-[14px] w-[14px] shrink-0 accent-virgilio-purple"
+                checked={chosen.includes(x.candidate_id)}
+                onChange={() => toggle(x.candidate_id)}
+                aria-label={`Reject ${x.name}`}
+                disabled={busy}
+              />
+              <span className="min-w-0 flex-1 text-[13px] leading-[18px]">
+                <span className="block truncate font-medium">{x.name}</span>
+                <span className="block truncate text-virgilio-muted">{[x.stage_name, x.upcoming_interviews ? (x.upcoming_interviews === 1 ? '1 interview coming up' : `${x.upcoming_interviews} interviews coming up`) : null].filter(Boolean).join(' \u00b7 ')}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {p.people.length === 1 && p.people[0].stage_name && <div className="mt-0.5 truncate text-[12px] leading-[18px] text-virgilio-muted">{p.people[0].stage_name}</div>}
+      {p.skipped.length > 0 && (
+        <div className="mt-1.5 text-[12px] leading-[17px] text-virgilio-muted" data-reject-skipped>
+          Not on this card: {p.skipped.map((x) => `${x.name} (${x.why})`).join(', ')}
+        </div>
+      )}
+
+      <label className="mt-2.5 block text-[12px] font-medium text-virgilio-muted" htmlFor={`reason-${p.id}`}>Reason</label>
+      <Select id={`reason-${p.id}`} className="mt-1 h-8" value={reasonId} disabled={busy} onChange={(e) => pickReason(e.target.value)} aria-invalid={tried && !reasonId} data-reject-reason>
+        <option value="">Pick a reason</option>
+        {p.reasons.map((r) => (
+          <option key={r.id} value={r.id}>{r.name}</option>
+        ))}
+      </Select>
+
+      <div className="mt-2.5 text-[12px] font-medium text-virgilio-muted" id={`email-${p.id}`}>Rejection email</div>
+      <div className="mt-1 flex rounded-lg bg-[#ECEAE2] p-[3px]" role="radiogroup" aria-labelledby={`email-${p.id}`} data-reject-email>
+        {options.map((o) => (
+          <button
+            key={o.value}
+            type="button"
+            role="radio"
+            aria-checked={email === o.value}
+            disabled={busy || o.disabled}
+            onClick={() => setEmail(o.value)}
+            data-email={o.value}
+            className={`min-w-0 flex-auto truncate whitespace-nowrap rounded-[7px] px-2 py-1 text-[12px] font-medium leading-[18px] ${email === o.value ? 'bg-noir text-white' : 'text-[#5A6072] hover:text-virgilio-text'} disabled:cursor-not-allowed disabled:opacity-50`}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+      {email !== 'none' && p.templates.length > 0 && (
+        <Select className="mt-1.5 h-8" value={templateId} disabled={busy} onChange={(e) => setTemplateId(e.target.value)} aria-label="Email template" data-reject-template>
+          <option value="">Pick the email</option>
+          {p.templates.map((t) => (
+            <option key={t.id} value={t.id}>{t.name}</option>
+          ))}
+        </Select>
+      )}
+      <div className="mt-1 min-h-[17px] text-[11.5px] leading-[17px] text-virgilio-muted" data-reject-hint>{rejectEmailHint(p, email, picked)}</div>
+
+      <textarea
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        placeholder="Note for the team (optional)"
+        aria-label="Note for the team"
+        rows={2}
+        disabled={busy}
+        className="mt-1.5 w-full resize-none rounded-lg border border-virgilio-border bg-white px-2.5 py-1.5 text-[13px] leading-[19px] text-virgilio-text placeholder:text-[#8A8F9E] focus:border-[var(--input-border-focus)] focus:shadow-[var(--input-ring)] focus:outline-none"
+      />
+      {warning && <div className="mt-1 text-[12px] leading-[17px] text-[#9A5B00]" data-reject-warning>{warning}</div>}
+      <div className="mt-1 min-h-[18px] text-[12px] leading-[18px] text-danger" role="status" aria-live="polite">{tried && !check.ok ? check.why : ''}</div>
+      <div className="mt-1 flex gap-2">
+        <Button variant="danger" className="h-8 flex-1 px-3 text-[12px]" disabled={busy || !picked.length} onClick={press} data-reject-yes>
+          {rejectButton(picked.length)}
+        </Button>
+        <Button variant="secondary" className="h-8 px-3 text-[12px]" disabled={busy} onClick={() => onAnswer(false, null)} data-reject-skip>
+          Skip
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * What a step changed in Gio ATS, with its Undo (1.4.0): "Moved 3 to Interview · Undo".
+ * Once undone the line says what came back and the button goes.
+ */
+function ActionLine({ step, onUndo }: { step: Step; onUndo: (stepId: string) => void }) {
+  const busy = isUndoing(step.id)
+  if (!step.undo) return null
+  return (
+    <div className="flex items-start gap-2 rounded-lg border border-virgilio-border bg-white px-2.5 py-1.5 text-[13px] leading-[18px]" data-action-line={step.undo.kind}>
+      <span className="mt-[3px] flex h-3 w-3 shrink-0 items-center justify-center">{step.undone ? <span className="block h-1.5 w-1.5 rounded-full bg-[#8A8F9E]" aria-hidden="true" /> : <Check className="h-3 w-3 text-[#1F7A4D]" />}</span>
+      <span className={`min-w-0 flex-1 break-words ${step.undone ? 'text-virgilio-muted' : ''}`}>{step.detail ?? step.label}</span>
+      {!step.undone && (
+        <Button variant="ghost" className="-my-1 h-7 shrink-0 px-2 text-[12px]" loading={busy} disabled={busy} onClick={() => onUndo(step.id)} aria-label={undoHint(step.undo)} data-undo>
+          Undo
+        </Button>
+      )}
+    </div>
+  )
+}
+
 /** Your message, with each tagged job in blue inside the sentence. */
 function UserBubble({ text, jobs }: { text: string; jobs: Turn['jobs'] }) {
   const segments = tagSegments(text, jobs)
@@ -213,12 +351,14 @@ interface TurnProps {
   error: string | null
   onAnswer: (yes: boolean, text: string | null, choice: number | null) => void
   onSend: (send: boolean, text: string | null) => void
+  onReject: (yes: boolean, answer: RejectAnswer | null) => void
+  onUndo: (stepId: string) => void
   onRetry: () => void
   onListSaved: (note: string) => void
   progress: { callId: string | null; text: string } | null
 }
 
-function TurnView({ run, turn, last, busy, error, onAnswer, onSend, onRetry, onListSaved, progress }: TurnProps) {
+function TurnView({ run, turn, last, busy, error, onAnswer, onSend, onReject, onUndo, onRetry, onListSaved, progress }: TurnProps) {
   const steps = stepsOfTurn(run.steps, turn.n)
   const running = last && run.status === 'running' && !error
   const lists = steps.filter((s) => s.kind === 'list' && s.data)
@@ -237,8 +377,12 @@ function TurnView({ run, turn, last, busy, error, onAnswer, onSend, onRetry, onL
           {lists.map((s) => (
             <ListCard key={s.id} list={s.data!} runId={run.id} onSaved={onListSaved} />
           ))}
+          {actionSteps(steps).map((s) => (
+            <ActionLine key={s.id} step={s} onUndo={onUndo} />
+          ))}
           {last && run.status === 'waiting' && run.pending?.kind === 'ask' && !error && <Question q={run.pending} busy={busy} onAnswer={onAnswer} />}
           {last && run.status === 'waiting' && run.pending?.kind === 'send' && !error && <SendCard key={run.pending.id} p={run.pending} busy={busy} onAnswer={onSend} />}
+          {last && run.status === 'waiting' && run.pending?.kind === 'reject' && !error && <RejectCard key={run.pending.id} p={run.pending} busy={busy} onAnswer={onReject} />}
           {turn.reply && <Markdown source={turn.reply} />}
           {last && error && (
             <div className="flex items-center gap-2 text-[14px]">
@@ -265,13 +409,15 @@ interface Props {
   empty: JSX.Element
   onAnswer: (yes: boolean, text: string | null, choice: number | null) => void
   onSend: (send: boolean, text: string | null) => void
+  onReject: (yes: boolean, answer: RejectAnswer | null) => void
+  onUndo: (stepId: string) => void
   onRetry: () => void
   onListSaved: (note: string) => void
   progress: { callId: string | null; text: string } | null
 }
 
 /** The thread: your messages on the right, Gio's work and replies on the left, scrolled to the latest. */
-export function Conversation({ run, starting, busy, error, empty, onAnswer, onSend, onRetry, onListSaved, progress }: Props) {
+export function Conversation({ run, starting, busy, error, empty, onAnswer, onSend, onReject, onUndo, onRetry, onListSaved, progress }: Props) {
   const endRef = useRef<HTMLDivElement>(null)
   const count = (run?.turns.length ?? 0) + (run?.steps.length ?? 0) + (run?.pending ? 1 : 0) + (starting ? 1 : 0)
   const lastReply = run?.turns[run.turns.length - 1]?.reply ?? null
@@ -312,6 +458,8 @@ export function Conversation({ run, starting, busy, error, empty, onAnswer, onSe
           error={error}
           onAnswer={onAnswer}
           onSend={onSend}
+          onReject={onReject}
+          onUndo={onUndo}
           onRetry={onRetry}
           onListSaved={onListSaved}
           progress={progress}

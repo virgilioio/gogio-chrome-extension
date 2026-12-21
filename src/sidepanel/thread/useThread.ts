@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { askWorker, BROWSER_PROGRESS, BROWSER_USER_STOP, type BrowserRunResponse } from '@/lib/messages'
 import { showToast } from '@/ui/Toast'
-import { answerWord, isEnded, resumeOnOpen, type AgentResponse, type RunView, type ThreadListResponse, type ThreadSummary, type TurnJob, tagIds } from '@/lib/thread'
+import { answerWord, isEnded, resumeOnOpen, type AgentResponse, type RejectAnswer, type RunView, type ThreadListResponse, type ThreadSummary, type TurnJob, tagIds } from '@/lib/thread'
 
 export interface ThreadState {
   /** The conversation on screen, or none yet. */
@@ -210,6 +210,62 @@ export async function answerSend(send: boolean, text: string | null) {
   await drive(res.data, my)
 }
 
+/** Reject (with who, why and the email as you left the card) or Skip. */
+export async function answerReject(yes: boolean, answer: RejectAnswer | null) {
+  const run = state.thread
+  if (!run || !run.pending || run.pending.kind !== 'reject' || state.busy) return
+  const my = ++seq
+  const pending = run.pending
+  set({
+    thread: { ...run, status: 'running', pending: null, steps: run.steps.map((s) => (s.id === pending.id ? { ...s, state: yes ? 'running' : 'answered', detail: yes ? 'Rejecting' : 'Skipped' } : s)) },
+    busy: true,
+    error: null,
+  })
+  const res = await askWorker<AgentResponse>({ type: 'agent', action: 'step', body: { run_id: run.id, answer: { id: pending.id, yes, ...(yes && answer ? { reject: answer } : {}) } } })
+  if (my !== seq) return
+  if (!res.ok) {
+    set({ thread: run, busy: false, error: res.error })
+    return
+  }
+  await drive(res.data, my)
+}
+
+/** Steps whose Undo is on its way, so a second press does nothing. */
+const undoing = new Set<string>()
+
+/**
+ * Undo on a step that changed Gio ATS. While Gio is mid-step the server holds the
+ * conversation, so Undo waits for it (up to a minute) and then goes through; only that
+ * step's line changes on screen, whatever Gio is doing meanwhile.
+ */
+export async function undoStep(stepId: string): Promise<{ ok: boolean; error?: string }> {
+  const run = state.thread
+  if (!run || undoing.has(stepId)) return { ok: false }
+  undoing.add(stepId)
+  set({ thread: state.thread })
+  try {
+    for (let tries = 0; tries < 24; tries++) {
+      const res = await askWorker<AgentResponse>({ type: 'agent', action: 'undo', body: { run_id: run.id, step_id: stepId } })
+      if (res.ok) {
+        const step = res.data.run.steps.find((s) => s.id === stepId)
+        const now = state.thread
+        if (step && now && now.id === run.id) set({ thread: { ...now, steps: now.steps.map((s) => (s.id === stepId ? { ...s, undone: step.undone, detail: step.detail } : s)) } })
+        return { ok: true }
+      }
+      if (res.code !== 'BUSY') return { ok: false, error: res.error }
+      await new Promise((r) => setTimeout(r, 2500))
+    }
+    return { ok: false, error: 'Gio is still working. Try Undo again in a moment.' }
+  } finally {
+    undoing.delete(stepId)
+    set({ thread: state.thread })
+  }
+}
+
+export function isUndoing(stepId: string): boolean {
+  return undoing.has(stepId)
+}
+
 export async function stopThread() {
   const run = state.thread
   if (!run?.id) return
@@ -333,5 +389,5 @@ export function useThread() {
     }
   }, [])
   const send = useCallback(sendMessage, [])
-  return { state, send, answer: answerQuestion, answerSend, stop: stopThread, retry: retryThread, note: noteToThread, patch: patchThread, fresh: newThread, open: openThread, loadRecent, remove: removeThread }
+  return { state, send, answer: answerQuestion, answerSend, answerReject, undo: undoStep, stop: stopThread, retry: retryThread, note: noteToThread, patch: patchThread, fresh: newThread, open: openThread, loadRecent, remove: removeThread }
 }

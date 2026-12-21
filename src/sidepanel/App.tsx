@@ -3,7 +3,7 @@ import { Button } from '@/ui/Button'
 import { Card } from '@/ui/Card'
 import { Plus } from '@/ui/icons'
 import { GioIdle } from '@/ui/GioIdle'
-import { Toaster } from '@/ui/Toast'
+import { Toaster, showToast } from '@/ui/Toast'
 import { useAuth } from './useAuth'
 import { pageKind, useActivePage } from './useActivePage'
 import { AccountMenu } from './AccountMenu'
@@ -137,7 +137,7 @@ interface ChatProps {
 function Chat({ me, onSignOut, tabId, url, title }: ChatProps) {
   const onProfile = pageKind(url) === 'linkedin_profile'
   const { key, entry, reread, setCandidate, refreshCandidate } = useProfile(tabId, onProfile ? url : null)
-  const { state, send, answer, answerSend, stop, retry, note, fresh, open, loadRecent, remove } = useThread()
+  const { state, send, answer, answerSend, answerReject, undo, stop, retry, note, fresh, open, loadRecent, remove } = useThread()
   const [stripOpen, setStripOpen] = useState(false)
 
   const read = entry?.read ?? null
@@ -204,6 +204,8 @@ function Chat({ me, onSignOut, tabId, url, title }: ChatProps) {
           empty={<EmptyThread />}
           onAnswer={(yes, text, choice) => void answer(yes, text, choice)}
           onSend={(send, text) => void answerSend(send, text)}
+          onReject={(yes, a) => void answerReject(yes, a)}
+          onUndo={(stepId) => void undo(stepId).then((r) => { if (!r.ok && r.error) showToast({ text: r.error }) })}
           onRetry={() => void retry()}
           onListSaved={onListSaved}
           progress={state.progress}
