@@ -354,6 +354,26 @@ export async function answerReject(yes: boolean, answer: RejectAnswer | null) {
   await drive(res.data, my)
 }
 
+/** Use these on the criteria card (1.5.0): the lines as you left them. */
+export async function answerCriteria(answer: { items: Array<{ key: string; body: string; level: 'must' | 'prefer'; on: boolean; removed: boolean }> }) {
+  const run = state.thread
+  if (!run || !run.pending || run.pending.kind !== 'criteria' || state.busy) return
+  const my = ++seq
+  const pending = run.pending
+  set({
+    thread: { ...run, status: 'running', pending: null, steps: run.steps.map((s) => (s.id === pending.id ? { ...s, state: 'running', detail: 'Saving the criteria' } : s)) },
+    busy: true,
+    error: null,
+  })
+  const res = await askWorker<AgentResponse>({ type: 'agent', action: 'step', body: { run_id: run.id, answer: { id: pending.id, yes: true, criteria: answer } } })
+  if (my !== seq) return
+  if (!res.ok) {
+    set({ thread: run, busy: false, error: res.error })
+    return
+  }
+  await drive(res.data, my)
+}
+
 /** Steps whose Undo is on its way, so a second press does nothing. */
 const undoing = new Set<string>()
 
@@ -521,5 +541,5 @@ export function useThread() {
     }
   }, [])
   const send = useCallback(sendMessage, [])
-  return { state, send, queue: queueMessage, unqueue, takeBack: takeBackQueued, sendQueued, answer: answerQuestion, answerSend, answerReject, undo: undoStep, stop: stopThread, retry: retryThread, note: noteToThread, patch: patchThread, fresh: newThread, open: openThread, loadRecent, remove: removeThread }
+  return { state, send, queue: queueMessage, unqueue, takeBack: takeBackQueued, sendQueued, answer: answerQuestion, answerSend, answerReject, answerCriteria, undo: undoStep, stop: stopThread, retry: retryThread, note: noteToThread, patch: patchThread, fresh: newThread, open: openThread, loadRecent, remove: removeThread }
 }

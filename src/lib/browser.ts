@@ -352,6 +352,9 @@ export interface SaveRow {
   company: string | null
   location: string | null
   candidate_id: string | null
+  /** Save anyway (1.5.0): the check they didn't pass, saved over by the recruiter. */
+  check_id?: string | null
+  override?: boolean
 }
 
 export type SaveTarget = { kind: 'job'; job_id: string; stage_id?: string | null } | { kind: 'pool' }
@@ -360,13 +363,23 @@ export type SaveTarget = { kind: 'job'; job_id: string; stage_id?: string | null
 export interface SaveOutcome {
   key: string
   name: string
-  status: 'saved' | 'already' | 'failed' | 'not_run'
+  status: 'saved' | 'already' | 'failed' | 'not_run' | 'held'
   /** stored: LinkedIn's PDF is now their resume; kept: they had one; none: no PDF came; null: nothing was opened. */
   resume: 'stored' | 'kept' | 'none' | null
   /** Why no PDF came, when none did (1.3.10): which step of LinkedIn's Save to PDF fell short. */
   resume_miss?: ResumeMiss | null
   browsed: boolean
   error: string | null
+  /** held (1.5.0): the criteria check said they didn't make it, or couldn't confirm a must. */
+  check?: SaveCheck | null
+}
+
+/** A check that held someone back, as the card shows it. */
+export interface SaveCheck {
+  id: string
+  verdict: 'failed' | 'unsure'
+  reason: string | null
+  checks: Array<{ body: string; level: 'must' | 'prefer'; verdict: 'met' | 'not_met' | 'unknown'; evidence: string }>
 }
 
 /**
@@ -424,11 +437,12 @@ export function personForSave(row: SaveRow, read: Record<string, unknown> | null
 }
 
 /** The live line while a save runs: "Opening Ana Torres' profile · 2 of 8". */
-export function saveProgressText(phase: 'open' | 'read' | 'pdf' | 'save', name: string, i: number, n: number): string {
+export function saveProgressText(phase: 'open' | 'read' | 'check' | 'pdf' | 'save', name: string, i: number, n: number): string {
   const who = name.trim() || 'this person'
   const tail = n > 1 ? ` \u00b7 ${i} of ${n}` : ''
   if (phase === 'open') return `Opening ${who}'s profile${tail}`
   if (phase === 'read') return `Reading ${who}'s profile${tail}`
+  if (phase === 'check') return `Checking ${who} against the criteria${tail}`
   if (phase === 'pdf') return `Getting ${who}'s resume from LinkedIn${tail}`
   return `Saving ${who}${tail}`
 }
@@ -440,10 +454,12 @@ export function saveSummaryText(outcomes: SaveOutcome[], label: string): string 
   const already = count((o) => o.status === 'already')
   const failed = count((o) => o.status === 'failed')
   const notRun = count((o) => o.status === 'not_run')
+  const held = count((o) => o.status === 'held')
   const noResume = count((o) => (o.status === 'saved' || o.status === 'already') && o.resume === 'none')
   const bits: string[] = []
   if (saved) bits.push(`Saved ${saved} to ${label}`)
   if (already) bits.push(`${already} already there`)
+  if (held) bits.push(`${held} didn\u2019t make it`)
   const why = noResume ? commonMiss(outcomes) : null
   if (noResume) bits.push(`${noResume} without a resume${why ? ` (${why})` : ''}`)
   if (failed) bits.push(`${failed} could not be saved`)

@@ -15,7 +15,7 @@
 // recruiter can click into the Gio tab to watch; the frame shows there too.
 import { BROWSER_PROGRESS, BROWSER_TAB, BROWSER_USER_STOP, type WorkTabInfo } from '@/lib/messages'
 import type { PageRead } from '@/lib/pageText'
-import { COLLECT_PAGES_MAX, GIO_GROUP_TITLE, NEW_TAB_URL, collectProgressText, mergePeople, searchPageUrl, type CollectedPerson, STOPPED_TEXT, TOOK_OVER_TEXT, adoptsTab, browserProgress, needsBrowse, linkedinUrl, openableUrl, pageKindOf, pauseFor, pauseKindFor, personForSave, saveProgressText, type BrowserCall, type BrowserResult, type PageState, type ResumeMiss, type SaveOutcome, type SaveRow, type SaveTarget } from '@/lib/browser'
+import { COLLECT_PAGES_MAX, GIO_GROUP_TITLE, NEW_TAB_URL, collectProgressText, mergePeople, searchPageUrl, type CollectedPerson, STOPPED_TEXT, TOOK_OVER_TEXT, adoptsTab, browserProgress, needsBrowse, linkedinUrl, openableUrl, pageKindOf, pauseFor, pauseKindFor, personForSave, saveProgressText, type BrowserCall, type BrowserResult, type PageState, type ResumeMiss, type SaveCheck, type SaveOutcome, type SaveRow, type SaveTarget } from '@/lib/browser'
 
 const TAB_KEY = 'gio.work.tab'
 const BG_KEY = 'gio.bg.tab'
@@ -34,6 +34,8 @@ export interface BrowserDeps {
   rememberNoteLimit?(limit: number): Promise<void>
   /** One call to chrome-extension-api with the recruiter's token. */
   api<T>(action: string, body: Record<string, unknown>): Promise<T>
+  /** One call to helper-agent with the recruiter's token (1.5.0: the criteria check before a save). */
+  agent<T>(action: string, body: Record<string, unknown>): Promise<T>
   /** Gio is about to press Save to PDF in this tab: the next PDF download is its (1.3.10). */
   expectPdf(tabId: number): void
   /** LinkedIn's PDF caught after `since`, read back; else why not (no download, or one that couldn't be read). */
@@ -468,10 +470,33 @@ export async function saveProfiles(runId: string, rows: SaveRow[], target: SaveT
       out.push({ ...base, error: halt })
       continue
     }
+    // The search's criteria (1.5.0): each person is checked before anything is saved; Save anyway carries the check it overrides.
+    const overriding = row.override === true && !!row.check_id
+    const checkFor = async (person: Record<string, unknown> | null): Promise<{ id: string | null; held: SaveCheck | null }> => {
+      if (overriding) return { id: row.check_id ?? null, held: null }
+      progress(saveProgressText('check', row.name, i + 1, n))
+      const res = await deps.agent<{ check: (Omit<SaveCheck, 'verdict'> & { verdict: 'passed' | 'failed' | 'unsure' }) | null }>('check', {
+        run_id: runId,
+        target,
+        key: row.key,
+        name: row.name,
+        ...(person ? { person } : { candidate_id: row.candidate_id }),
+      })
+      const c = res?.check ?? null
+      if (!c) return { id: null, held: null }
+      if (c.verdict === 'passed') return { id: c.id, held: null }
+      return { id: c.id, held: { id: c.id, verdict: c.verdict, reason: c.reason ?? null, checks: Array.isArray(c.checks) ? c.checks : [] } }
+    }
+    const gate = (checkId: string | null) => ({ run_id: runId, ...(checkId ? { check_id: checkId } : {}), ...(overriding ? { override: true } : {}) })
     try {
       if (!needsBrowse(row)) {
+        const c = await checkFor(null)
+        if (c.held) {
+          out.push({ ...base, status: 'held', check: c.held })
+          continue
+        }
         progress(saveProgressText('save', row.name, i + 1, n))
-        const res = await deps.api<{ candidate_action: string; association: { action: string } | null; resume?: string }>('add', { candidate_id: row.candidate_id, target })
+        const res = await deps.api<{ candidate_action: string; association: { action: string } | null; resume?: string }>('add', { candidate_id: row.candidate_id, target, ...gate(c.id) })
         const already = res.association?.action === 'already_in_job' || (target.kind === 'pool' && res.candidate_action === 'updated')
         out.push({ ...base, status: already ? 'already' : 'saved' })
         continue
@@ -508,6 +533,12 @@ export async function saveProfiles(runId: string, rows: SaveRow[], target: SaveT
       }
       // A person reads a profile before acting on it.
       await wait(pauseFor('profile'))
+      const person = personForSave(row, page.kind === 'profile' ? page.person : null)
+      const checked = await checkFor(person)
+      if (checked.held) {
+        out.push({ ...base, status: 'held', browsed: true, check: checked.held })
+        continue
+      }
       let pdf: CaughtPdf | null = null
       let miss: ResumeMiss | null = null
       if (!stopped && !tookOver) {
@@ -527,8 +558,7 @@ export async function saveProfiles(runId: string, rows: SaveRow[], target: SaveT
         miss = got.pdf ? null : got.miss
       }
       progress(saveProgressText('save', row.name, i + 1, n))
-      const person = personForSave(row, page.kind === 'profile' ? page.person : null)
-      const body: Record<string, unknown> = { person, target }
+      const body: Record<string, unknown> = { person, target, ...gate(checked.id) }
       if (pdf) body.resume = { filename: `${row.name} - LinkedIn.pdf`, file_base64: pdf.base64 }
       try {
         const res = await deps.api<{ candidate_action: string; association: { action: string } | null; resume?: 'stored' | 'kept' | 'none' }>('add', body)

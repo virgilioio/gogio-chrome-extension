@@ -8,7 +8,8 @@ import { Linkedin } from '@/ui/icons'
 import { GioGlyph } from '@/ui/GioGlyph'
 import { showToast } from '@/ui/Toast'
 import { LANE_LABEL, type FindLane } from '@/lib/find'
-import { addedToastText, alreadyToastText, canSaveRow, chunkRows, defaultChosen, toastLabel, listCount, orderedRows, placesText, rowLaneText, rowOpenTarget, rowOutcomeText, saveLabel, saveRowOf, type ListData } from '@/lib/thread'
+import { addedToastText, alreadyToastText, canSaveRow, chunkRows, defaultChosen, toastLabel, listCount, orderedRows, placesText, rowLaneText, rowOpenTarget, rowOutcomeText, saveLabel, saveRowOf, splitRows, verdictMark, verdictWord, type ListData, type ListRow, type RowCheck } from '@/lib/thread'
+import { ChevronDown } from '@/ui/icons'
 import { AddToJob } from '../profile/AddToJob'
 
 interface Props {
@@ -17,6 +18,27 @@ interface Props {
   runId: string
   /** After a save: the words for the thread, so Gio knows. */
   onSaved: (note: string) => void
+}
+
+/**
+ * A person's criteria, one short line each (1.5.0): the check before saving when there was one,
+ * else the list check. Someone who didn't make it leads with why.
+ */
+function checkLines(row: ListRow, outcome: SaveOutcome | undefined) {
+  const checks: RowCheck[] = outcome?.check?.checks?.length ? outcome.check.checks : row.checks ?? []
+  const why = outcome?.status === 'held' ? outcome.check?.reason ?? null : row.out ?? null
+  if (!checks.length && !why) return null
+  return (
+    <span className="mt-0.5 block space-y-px" data-row-checks={row.key}>
+      {why && !checks.length && <span className="block text-[12px] leading-[17px] text-[#9A5B00]" data-row-out={row.key}>{why}</span>}
+      {checks.slice(0, 4).map((c, i) => (
+        <span key={i} className="flex min-w-0 items-baseline gap-1.5 text-[11.5px] leading-[16px] text-virgilio-muted" title={`${verdictWord(c.verdict)}: ${c.body}`}>
+          <span className={`w-3 shrink-0 text-center font-semibold ${c.verdict === 'met' ? 'text-[#0B7A52]' : c.verdict === 'not_met' ? 'text-[#B42318]' : 'text-[#8A8F9E]'}`} aria-label={verdictWord(c.verdict)}>{verdictMark(c.verdict)}</span>
+          <span className={`min-w-0 flex-1 ${c.verdict === 'not_met' ? 'break-words' : 'truncate'}`}>{c.verdict === 'unknown' && !outcome?.check ? `${c.body} \u00b7 checked when saved` : c.evidence || c.body}</span>
+        </span>
+      ))}
+    </span>
+  )
 }
 
 function laneWord(lane: string | null): string | null {
@@ -40,6 +62,9 @@ export function ListCard({ list, runId, onSaved }: Props) {
   const [progress, setProgress] = useState<string | null>(null)
   const [stopping, setStopping] = useState(false)
   const [outcomes, setOutcomes] = useState<Record<string, SaveOutcome>>({})
+  // Where the last save went: Save anyway sends someone there (1.5.0).
+  const [lastTarget, setLastTarget] = useState<{ target: AddTarget; label: string } | null>(null)
+  const [showOut, setShowOut] = useState(false)
 
   useEffect(() => {
     const onMessage = (m: { type?: string; listId?: string; text?: string | null }) => {
@@ -49,7 +74,8 @@ export function ListCard({ list, runId, onSaved }: Props) {
     return () => chrome.runtime.onMessage.removeListener(onMessage)
   }, [list.project_id])
 
-  const shown = showAll ? rows : rows.slice(0, Math.max(5, rows.filter((r) => r.picked).length))
+  const groups = splitRows(rows, (k) => outcomes[k]?.status === 'held')
+  const shown = showAll ? groups.kept : groups.kept.slice(0, Math.max(5, groups.kept.filter((r) => r.picked).length))
   const skipped = rows.filter((r) => chosen.has(r.row.key) && !canSaveRow(r.row)).length
 
   const toggle = (key: string) => {
@@ -61,8 +87,17 @@ export function ListCard({ list, runId, onSaved }: Props) {
     })
   }
 
-  const save = async (target: AddTarget, label: string) => {
-    const toSave: SaveRow[] = rows.filter((r) => chosen.has(r.row.key) && canSaveRow(r.row)).map((r) => saveRowOf(r.row))
+  const save = (target: AddTarget, label: string) => saveRows(rows.filter((r) => chosen.has(r.row.key) && canSaveRow(r.row)).map((r) => saveRowOf(r.row)), target, label)
+
+  /** Save anyway: someone the check held back, to where the last save went, with the check they didn't pass. */
+  const saveAnyway = (row: ListRow) => {
+    const o = outcomes[row.key]
+    if (!lastTarget || !o?.check) return
+    void saveRows([{ ...saveRowOf(row), check_id: o.check.id, override: true }], lastTarget.target, lastTarget.label)
+  }
+
+  const saveRows = async (toSave: SaveRow[], target: AddTarget, label: string) => {
+    setLastTarget({ target, label })
     setSaving(true)
     setStopping(false)
     setLine(null)
@@ -78,6 +113,9 @@ export function ListCard({ list, runId, onSaved }: Props) {
       }
       all.push(...res.data.outcomes)
       setOutcomes((o) => ({ ...o, ...Object.fromEntries(res.data.outcomes.map((x) => [x.key, x])) }))
+      // Who the check held back comes off the ticks: Save anyway is theirs to press.
+      const heldKeys = res.data.outcomes.filter((x) => x.status === 'held').map((x) => x.key)
+      if (heldKeys.length) setChosen((c) => new Set([...c].filter((k) => !heldKeys.includes(k))))
       if (res.data.reason) reason = res.data.reason
       if (res.data.outcomes.some((x) => x.status === 'not_run')) break
     }
@@ -107,31 +145,7 @@ export function ListCard({ list, runId, onSaved }: Props) {
     void askWorker({ type: 'save.stop' })
   }
 
-  return (
-    <div className="gio-arrive rounded-xl border border-virgilio-border bg-white" data-list-card={list.project_id}>
-      <div className="flex items-start justify-between gap-2 px-3 pt-3">
-        <div className="min-w-0">
-          <div className="truncate text-[13px] font-medium">{list.title ?? list.name}</div>
-          <div className="text-[12px] text-virgilio-muted">{listCount(list)}</div>
-          {list.source === 'page' && list.filters && (
-            <div className="truncate text-[12px] text-virgilio-muted" data-list-filters>
-              {list.filters}
-            </div>
-          )}
-          {list.job && (
-            <div className="truncate text-[12px] text-virgilio-muted" data-list-job>
-              Linked to <span className="text-virgilio-blue">{list.job.title}</span>
-              {list.job.job_code && <span> {list.job.job_code}</span>}
-            </div>
-          )}
-        </div>
-        <button type="button" className="shrink-0 text-[12px] font-medium underline-offset-2 hover:underline" onClick={() => void open(list.url, 'the search', list.source === 'page' ? 'on LinkedIn' : 'in Gio')}>
-          {list.source === 'page' ? 'Open on LinkedIn' : 'Open in Gio'}
-        </button>
-      </div>
-
-      <ul className="mt-2 divide-y divide-virgilio-border border-t border-virgilio-border">
-        {shown.map(({ row, why, picked }) => {
+  const renderRow = ({ row, why, picked }: { row: ListRow; why: string | null; picked: boolean }) => {
           const where = [row.title, row.company].filter(Boolean).join(' at ')
           const savable = canSaveRow(row)
           const target = rowOpenTarget(row, list, linkedinUrl)
@@ -184,21 +198,68 @@ export function ListCard({ list, runId, onSaved }: Props) {
                   {row.in_place === false && <span className="text-[#B45309]" data-outside>Outside {placesText(list.places ?? [])}</span>}
                   {!savable && <span>Save from the Find page</span>}
                   {outcomes[row.key] && (
-                    <span className={outcomes[row.key].status === 'failed' ? 'text-virgilio-danger' : outcomes[row.key].status === 'not_run' ? '' : 'text-[#0B7A52]'} data-row-outcome={row.key}>
+                    <span className={outcomes[row.key].status === 'failed' ? 'text-virgilio-danger' : outcomes[row.key].status === 'not_run' ? '' : outcomes[row.key].status === 'held' ? 'text-[#9A5B00]' : 'text-[#0B7A52]'} data-row-outcome={row.key}>
                       {rowOutcomeText(outcomes[row.key])}
                     </span>
                   )}
                 </span>
                 {why && <span className="mt-0.5 block text-[12px] leading-[17px]">{why}</span>}
+                {checkLines(row, outcomes[row.key])}
+                {outcomes[row.key]?.status === 'held' && lastTarget && (
+                  <button type="button" className="mt-1 text-[12px] font-medium underline-offset-2 hover:underline" disabled={saving} onClick={() => saveAnyway(row)} data-save-anyway={row.key}>
+                    Save anyway
+                  </button>
+                )}
               </span>
             </li>
           )
-        })}
-      </ul>
-      {rows.length > shown.length && (
-        <button type="button" className="w-full border-t border-virgilio-border py-1.5 text-[12px] text-virgilio-muted hover:bg-[#FAF9F5]" onClick={() => setShowAll(true)}>
-          Show {rows.length - shown.length} more
+  }
+
+  return (
+    <div className="gio-arrive rounded-xl border border-virgilio-border bg-white" data-list-card={list.project_id}>
+      <div className="flex items-start justify-between gap-2 px-3 pt-3">
+        <div className="min-w-0">
+          <div className="truncate text-[13px] font-medium">{list.title ?? list.name}</div>
+          <div className="text-[12px] text-virgilio-muted">{listCount(list)}</div>
+          {list.source === 'page' && list.filters && (
+            <div className="truncate text-[12px] text-virgilio-muted" data-list-filters>
+              {list.filters}
+            </div>
+          )}
+          {list.job && (
+            <div className="truncate text-[12px] text-virgilio-muted" data-list-job>
+              Linked to <span className="text-virgilio-blue">{list.job.title}</span>
+              {list.job.job_code && <span> {list.job.job_code}</span>}
+            </div>
+          )}
+        </div>
+        <button type="button" className="shrink-0 text-[12px] font-medium underline-offset-2 hover:underline" onClick={() => void open(list.url, 'the search', list.source === 'page' ? 'on LinkedIn' : 'in Gio')}>
+          {list.source === 'page' ? 'Open on LinkedIn' : 'Open in Gio'}
         </button>
+      </div>
+
+      <ul className="mt-2 divide-y divide-virgilio-border border-t border-virgilio-border">
+        {shown.map(renderRow)}
+      </ul>
+      {groups.kept.length > shown.length && (
+        <button type="button" className="w-full border-t border-virgilio-border py-1.5 text-[12px] text-virgilio-muted hover:bg-[#FAF9F5]" onClick={() => setShowAll(true)}>
+          Show {groups.kept.length - shown.length} more
+        </button>
+      )}
+      {groups.out.length > 0 && (
+        <div className="border-t border-virgilio-border" data-list-out>
+          <button
+            type="button"
+            className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-[12px] font-medium text-virgilio-muted hover:bg-[#FAF9F5]"
+            aria-expanded={showOut}
+            onClick={() => setShowOut((v) => !v)}
+            data-list-out-toggle
+          >
+            <ChevronDown className={`gio-disclosure-chevron h-[14px] w-[14px] ${showOut ? '' : '-rotate-90'}`} />
+            Didn’t make it ({groups.out.length})
+          </button>
+          {showOut && <ul className="divide-y divide-virgilio-border border-t border-virgilio-border bg-[#FAF9F5]">{groups.out.map(renderRow)}</ul>}
+        </div>
       )}
 
       <div className="border-t border-virgilio-border px-3 pb-2 pt-2">

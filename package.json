@@ -1,7 +1,7 @@
 {
   "name": "gio-helper",
   "private": true,
-  "version": "1.4.2",
+  "version": "1.5.0",
   "type": "module",
   "description": "Gio for Chrome: the Gio ATS side panel.",
   "scripts": {

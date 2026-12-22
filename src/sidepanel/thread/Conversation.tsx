@@ -2,8 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '@/ui/Button'
 import { GioMark } from '@/ui/GioMark'
 import { Markdown } from '@/ui/Markdown'
-import { Check, ChevronDown, MousePointer, Send } from '@/ui/icons'
-import { COMPOSE_EVENT, actionSteps, interviewWarning, rejectAnswer, rejectButton, rejectEmailHint, rejectEmailOptions, rejectTitle, undoHint, type PendingReject, type RejectAnswer, type RejectEmail, addedToastText, foldedSteps, newAddedSteps, isEnded, planOf, sendCardWords, sendCounter, stepsOfTurn, tagSegments, workingLine, yesLabel, type AgentQuestion, type PendingSend, type QueuedItem, type RunView, type Step, type Turn } from '@/lib/thread'
+import { Check, ChevronDown, MousePointer, Plus, Send, Trash } from '@/ui/icons'
+import { IconTip } from '@/ui/IconTip'
+import { COMPOSE_EVENT, actionSteps, interviewWarning, rejectAnswer, rejectButton, rejectEmailHint, rejectEmailOptions, rejectTitle, undoHint, type PendingReject, type RejectAnswer, type RejectEmail, criteriaAnswer, criteriaButton, criteriaLinesOf, criteriaSource, criteriaTitle, type CriteriaLine, type PendingCriteria, addedToastText, foldedSteps, newAddedSteps, isEnded, planOf, sendCardWords, sendCounter, stepsOfTurn, tagSegments, workingLine, yesLabel, type AgentQuestion, type PendingSend, type QueuedItem, type RunView, type Step, type Turn } from '@/lib/thread'
 import { ListCard } from './ListCard'
 import { showToast } from '@/ui/Toast'
 import { askWorker } from '@/lib/messages'
@@ -393,13 +394,151 @@ interface TurnProps {
   onAnswer: (yes: boolean, text: string | null, choice: number | null) => void
   onSend: (send: boolean, text: string | null) => void
   onReject: (yes: boolean, answer: RejectAnswer | null) => void
+  onCriteria: (answer: CriteriaReply) => void
   onUndo: (stepId: string) => void
   onRetry: () => void
   onListSaved: (note: string) => void
   progress: { callId: string | null; text: string } | null
 }
 
-function TurnView({ run, turn, last, busy, error, onAnswer, onSend, onReject, onUndo, onRetry, onListSaved, progress }: TurnProps) {
+type CriteriaReply = { items: Array<{ key: string; body: string; level: 'must' | 'prefer'; on: boolean; removed: boolean }> }
+
+/** A textarea that grows with its words (to 4 lines), so a criterion reads whole. */
+function GrowText({ value, onChange, disabled, label, autoFocus }: { value: string; onChange: (v: string) => void; disabled: boolean; label: string; autoFocus?: boolean }) {
+  const ref = useRef<HTMLTextAreaElement | null>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.style.height = '0px'
+    el.style.height = `${Math.min(el.scrollHeight, 4 * 19 + 10)}px`
+  }, [value])
+  return (
+    <textarea
+      ref={ref}
+      value={value}
+      rows={1}
+      autoFocus={autoFocus}
+      onChange={(e) => onChange(e.target.value)}
+      disabled={disabled}
+      aria-label={label}
+      maxLength={400}
+      className="block w-full resize-none rounded-md border border-virgilio-border bg-white px-2 py-1 text-[13px] leading-[19px] text-virgilio-text placeholder:text-[#8A8F9E] focus:border-[var(--input-border-focus)] focus:shadow-[var(--input-ring)] focus:outline-none"
+      placeholder="Write what a profile should show"
+    />
+  )
+}
+
+/**
+ * What Gio will check (1.5.0): the search's criteria before it searches. Virgilio's standing
+ * criteria can be set aside for this search; the job's own and Gio's suggestions can be
+ * reworded, made a must or a preference, or removed; you can add your own. Use these saves them
+ * for the job, so the next search on it starts from them.
+ */
+function CriteriaCard({ p, busy, onAnswer }: { p: PendingCriteria; busy: boolean; onAnswer: (answer: CriteriaReply) => void }) {
+  const [lines, setLines] = useState<CriteriaLine[]>(() => criteriaLinesOf(p))
+  const [tried, setTried] = useState(false)
+  const [fresh, setFresh] = useState<string | null>(null)
+  const check = criteriaAnswer(lines)
+  const patch = (key: string, change: Partial<CriteriaLine>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...change } : l)))
+  const add = () => {
+    const key = `own_${Date.now().toString(36)}`
+    setLines((ls) => [...ls, { key, body: '', level: 'must', on: true, removed: false, scope: 'own', editable: true }])
+    setFresh(key)
+  }
+  const press = () => {
+    setTried(true)
+    if (check.ok) onAnswer(check.answer)
+  }
+  const shown = lines.filter((l) => !(l.scope === 'own' && l.removed))
+  return (
+    <div className="gio-arrive rounded-xl border border-virgilio-purple/40 bg-white p-3" role="group" aria-label={criteriaTitle(p)} data-criteria-card>
+      <div className="text-[14px] font-medium leading-[20px]">{criteriaTitle(p)}</div>
+      <div className="text-[12px] leading-[17px] text-virgilio-muted">Gio checks everyone against these before saving them. A must leaves out who fails it; a preference only weighs in.</div>
+      <ul className="mt-2 space-y-1.5" data-criteria-lines>
+        {shown.map((l) => {
+          const off = !l.on || l.removed
+          return (
+            <li key={l.key} className={`rounded-lg border border-virgilio-border px-2.5 py-2 ${off ? 'bg-[#FAF9F5]' : ''}`} data-criterion={l.key} data-off={off || undefined}>
+              {l.removed ? (
+                <div className="flex items-center gap-2 text-[12px] text-virgilio-muted">
+                  <span className="min-w-0 flex-1 truncate line-through">{l.body}</span>
+                  <button type="button" className="shrink-0 font-medium text-virgilio-text underline-offset-2 hover:underline" disabled={busy} onClick={() => patch(l.key, { removed: false })} data-criterion-undo>
+                    Undo
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-start gap-2">
+                    <div className="min-w-0 flex-1">
+                      {l.editable ? (
+                        <GrowText value={l.body} onChange={(v) => patch(l.key, { body: v })} disabled={busy} label="Criterion" autoFocus={fresh === l.key} />
+                      ) : (
+                        <div className={`text-[13px] leading-[19px] ${off ? 'text-virgilio-muted' : ''}`}>{l.body}</div>
+                      )}
+                    </div>
+                    {l.scope !== 'playbook' && l.editable && (
+                      <IconTip label="Remove">
+                        <button
+                          type="button"
+                          aria-label="Remove"
+                          className="gio-pressable mt-[1px] flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-virgilio-muted hover:bg-[#F1F0EC] hover:text-[#0d0d09]"
+                          disabled={busy}
+                          onClick={() => (l.scope === 'own' && !l.body.trim() ? setLines((ls) => ls.filter((x) => x.key !== l.key)) : patch(l.key, { removed: true }))}
+                          data-criterion-remove
+                        >
+                          <Trash className="h-[14px] w-[14px]" />
+                        </button>
+                      </IconTip>
+                    )}
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-2">
+                    {l.editable ? (
+                      <div className="flex rounded-md bg-[#ECEAE2] p-[2px]" role="radiogroup" aria-label="Must or preference" data-criterion-level>
+                        {(['must', 'prefer'] as const).map((v) => (
+                          <button
+                            key={v}
+                            type="button"
+                            role="radio"
+                            aria-checked={l.level === v}
+                            disabled={busy}
+                            onClick={() => patch(l.key, { level: v })}
+                            className={`whitespace-nowrap rounded-[5px] px-2 text-[11.5px] font-medium leading-[20px] ${l.level === v ? 'bg-noir text-white' : 'text-[#5A6072] hover:text-virgilio-text'}`}
+                          >
+                            {v === 'must' ? 'Must' : 'Prefer'}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className={`rounded-md px-1.5 text-[11.5px] font-medium leading-[20px] ${l.level === 'must' ? 'bg-[#EDE4FF] text-[#5B21B6]' : 'bg-[#F1F0EC] text-[#5A6072]'}`}>{l.level === 'must' ? 'Must' : 'Prefer'}</span>
+                    )}
+                    <span className="min-w-0 flex-1 truncate text-[11.5px] text-virgilio-muted">{criteriaSource(l)}</span>
+                    {l.scope === 'playbook' && (
+                      <button type="button" className="shrink-0 text-[12px] font-medium underline-offset-2 hover:underline" disabled={busy} onClick={() => patch(l.key, { on: !l.on })} data-criterion-toggle>
+                        {l.on ? 'Not for this search' : 'Use it'}
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+      {p.can_add && (
+        <button type="button" className="mt-1.5 flex items-center gap-1.5 text-[12px] font-medium text-virgilio-muted hover:text-virgilio-text" disabled={busy} onClick={add} data-criteria-add>
+          <Plus className="h-[14px] w-[14px]" />
+          Add a criterion
+        </button>
+      )}
+      <div className="mt-1 min-h-[18px] text-[12px] leading-[18px] text-danger" role="status" aria-live="polite">{tried && !check.ok ? check.why : ''}</div>
+      <Button className="h-8 w-full px-3 text-[12px]" disabled={busy} onClick={press} data-criteria-yes>
+        {criteriaButton(check.ok ? check.count : lines.filter((l) => l.on && !l.removed).length)}
+      </Button>
+    </div>
+  )
+}
+
+function TurnView({ run, turn, last, busy, error, onAnswer, onSend, onReject, onCriteria, onUndo, onRetry, onListSaved, progress }: TurnProps) {
   const steps = stepsOfTurn(run.steps, turn.n)
   const running = last && run.status === 'running' && !error
   const lists = steps.filter((s) => s.kind === 'list' && s.data)
@@ -424,6 +563,7 @@ function TurnView({ run, turn, last, busy, error, onAnswer, onSend, onReject, on
           {last && run.status === 'waiting' && run.pending?.kind === 'ask' && !error && <Question q={run.pending} busy={busy} onAnswer={onAnswer} />}
           {last && run.status === 'waiting' && run.pending?.kind === 'send' && !error && <SendCard key={run.pending.id} p={run.pending} busy={busy} onAnswer={onSend} />}
           {last && run.status === 'waiting' && run.pending?.kind === 'reject' && !error && <RejectCard key={run.pending.id} p={run.pending} busy={busy} onAnswer={onReject} />}
+          {last && run.status === 'waiting' && run.pending?.kind === 'criteria' && !error && <CriteriaCard key={run.pending.id} p={run.pending} busy={busy} onAnswer={onCriteria} />}
           {turn.reply && <Markdown source={turn.reply} />}
           {last && error && (
             <div className="flex items-center gap-2 text-[14px]">
@@ -451,6 +591,7 @@ interface Props {
   onAnswer: (yes: boolean, text: string | null, choice: number | null) => void
   onSend: (send: boolean, text: string | null) => void
   onReject: (yes: boolean, answer: RejectAnswer | null) => void
+  onCriteria: (answer: CriteriaReply) => void
   onUndo: (stepId: string) => void
   onRetry: () => void
   onListSaved: (note: string) => void
@@ -463,7 +604,7 @@ interface Props {
 }
 
 /** The thread: your messages on the right, Gio's work and replies on the left, scrolled to the latest. */
-export function Conversation({ run, starting, busy, error, empty, onAnswer, onSend, onReject, onUndo, onRetry, onListSaved, progress, queue, waitingOnYou, onEditQueued, onUnqueue, onSendQueued }: Props) {
+export function Conversation({ run, starting, busy, error, empty, onAnswer, onSend, onReject, onCriteria, onUndo, onRetry, onListSaved, progress, queue, waitingOnYou, onEditQueued, onUnqueue, onSendQueued }: Props) {
   const endRef = useRef<HTMLDivElement>(null)
   const count = (run?.turns.length ?? 0) + (run?.steps.length ?? 0) + (run?.pending ? 1 : 0) + (starting ? 1 : 0) + queue.length
   const lastReply = run?.turns[run.turns.length - 1]?.reply ?? null
@@ -505,6 +646,7 @@ export function Conversation({ run, starting, busy, error, empty, onAnswer, onSe
           onAnswer={onAnswer}
           onSend={onSend}
           onReject={onReject}
+          onCriteria={onCriteria}
           onUndo={onUndo}
           onRetry={onRetry}
           onListSaved={onListSaved}

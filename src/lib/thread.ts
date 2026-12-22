@@ -26,6 +26,19 @@ export interface ListRow {
   in_place?: boolean | null
   /** Already in the list's job (1.3.6, page lists). */
   in_job?: boolean | null
+  /** The search's criteria checked against the row (1.5.0): one line each. */
+  checks?: RowCheck[] | null
+  /** Why they didn't make it: a must the row itself shows unmet. */
+  out?: string | null
+}
+
+export type CheckVerdict = 'met' | 'not_met' | 'unknown'
+
+export interface RowCheck {
+  body: string
+  level: 'must' | 'prefer'
+  verdict: CheckVerdict
+  evidence: string
 }
 
 export interface ListPick {
@@ -187,7 +200,40 @@ export interface RejectAnswer {
   note: string | null
 }
 
-export type PendingView = AgentQuestion | PendingBrowser | PendingSend | PendingReject
+/** One line on the "What Gio will check" card (1.5.0). */
+export interface CardCriterion {
+  key: string
+  id: string | null
+  scope: 'playbook' | 'job' | 'new'
+  body: string
+  level: 'must' | 'prefer'
+  on: boolean
+  editable: boolean
+}
+
+/** The criteria a search will be checked against, waiting for your OK. */
+export interface PendingCriteria {
+  kind: 'criteria'
+  id: string
+  job_id: string | null
+  job_title: string | null
+  items: CardCriterion[]
+  can_add: boolean
+}
+
+/** A line as you left it on the card; your own lines have keys starting own_. */
+export interface CriteriaLine {
+  key: string
+  body: string
+  level: 'must' | 'prefer'
+  on: boolean
+  removed: boolean
+  /** Where it came from, for the card only. */
+  scope: CardCriterion['scope'] | 'own'
+  editable: boolean
+}
+
+export type PendingView = AgentQuestion | PendingBrowser | PendingSend | PendingReject | PendingCriteria
 
 export interface RunView {
   id: string
@@ -516,8 +562,8 @@ export function sendCounter(text: string, max: number): { text: string; over: bo
 }
 
 /** The pending thing is one the recruiter answers (a question or a draft), not one the extension runs. */
-export function pendingNeedsYou(p: PendingView | null | undefined): p is AgentQuestion | PendingSend | PendingReject {
-  return !!p && (p.kind === 'ask' || p.kind === 'send' || p.kind === 'reject')
+export function pendingNeedsYou(p: PendingView | null | undefined): p is AgentQuestion | PendingSend | PendingReject | PendingCriteria {
+  return !!p && (p.kind === 'ask' || p.kind === 'send' || p.kind === 'reject' || p.kind === 'criteria')
 }
 
 // ---------- acting in Gio ATS (1.4.0) ----------
@@ -631,7 +677,8 @@ export function listCount(list: ListData): string {
     const picked = (list.picks ?? []).length
     const people = total === 1 ? '1 person' : `${total} people`
     const gio = inGioCount(list)
-    return [`${people} from LinkedIn`, gio ? `${gio} already in Gio` : null, picked ? `${picked} picked` : null].filter(Boolean).join(' \u00b7 ')
+    const out = outCount(list)
+    return [`${people} from LinkedIn`, gio ? `${gio} already in Gio` : null, picked ? `${picked} picked` : null, out ? `${out} didn\u2019t make it` : null].filter(Boolean).join(' \u00b7 ')
   }
   if (!total) return 'Nobody found'
   const keys = new Set(list.rows.map((r) => r.key))
@@ -694,7 +741,7 @@ export function rowLaneText(row: ListRow, list: ListData, laneLabel: (lane: stri
 
 /** The rows ticked when the card opens: Gio's picks, else the first five; never anyone already in the job. */
 export function defaultChosen(rows: Array<{ row: ListRow; picked: boolean }>): string[] {
-  const open = rows.filter((r) => canSaveRow(r.row) && r.row.in_job !== true)
+  const open = rows.filter((r) => canSaveRow(r.row) && r.row.in_job !== true && !r.row.out)
   const picks = open.filter((r) => r.picked)
   return (picks.length ? picks : open.slice(0, 5)).map((r) => r.row.key)
 }
@@ -721,6 +768,7 @@ export function chunkRows<T>(rows: T[], size = SAVE_BATCH): T[][] {
 
 /** The short word under a row once a save reached it. */
 export function rowOutcomeText(o: SaveOutcome): string {
+  if (o.status === 'held') return o.check?.verdict === 'unsure' ? 'Not saved \u00b7 couldn\u2019t confirm' : 'Not saved \u00b7 didn\u2019t make it'
   if (o.status === 'failed') return 'Could not be saved'
   if (o.status === 'not_run') return 'Not saved'
   const where = o.status === 'already' ? 'Already there' : 'Saved'
@@ -842,4 +890,61 @@ export function composerPlaceholder(working: boolean, waitingOnYou: boolean, fir
   if (working) return 'Write to Gio \u00b7 it reads this at its next step'
   if (waitingOnYou) return 'Answer, or say something else\u2026'
   return onProfile && firstName ? `Ask Gio about ${firstName}, or @ a job\u2026` : 'Ask Gio, or @ a job\u2026'
+}
+
+// ---------- criteria (1.5.0, 2026-12-22) ----------
+
+/** How many on a list didn't make it on the criteria. */
+export function outCount(list: ListData): number {
+  return list.rows.filter((r) => r.out).length
+}
+
+/**
+ * The card's rows split in two: everyone still in, and who didn't make it (on the list check,
+ * or on the check before saving). Order within each is the card's.
+ */
+export function splitRows<T extends { row: ListRow }>(rows: T[], held: (key: string) => boolean): { kept: T[]; out: T[] } {
+  const kept: T[] = []
+  const out: T[] = []
+  for (const r of rows) (r.row.out || held(r.row.key) ? out : kept).push(r)
+  return { kept, out }
+}
+
+/** The mark before a criterion line: met, not met, can't tell. */
+export function verdictMark(v: CheckVerdict): string {
+  return v === 'met' ? '\u2713' : v === 'not_met' ? '\u2715' : '?'
+}
+
+export function verdictWord(v: CheckVerdict): string {
+  return v === 'met' ? 'Met' : v === 'not_met' ? 'Not met' : 'Can\u2019t tell yet'
+}
+
+/** The card's title: "What Gio will check for SDR". */
+export function criteriaTitle(p: PendingCriteria): string {
+  return p.job_title ? `What Gio will check for ${p.job_title}` : 'What Gio will check'
+}
+
+export function criteriaLinesOf(p: PendingCriteria): CriteriaLine[] {
+  return p.items.map((i) => ({ key: i.key, body: i.body, level: i.level, on: i.on, removed: false, scope: i.scope, editable: i.editable }))
+}
+
+/** Use these: what goes back, or why not yet. */
+export function criteriaAnswer(lines: CriteriaLine[]): { ok: true; answer: { items: Array<{ key: string; body: string; level: 'must' | 'prefer'; on: boolean; removed: boolean }> }; count: number } | { ok: false; why: string } {
+  const live = lines.filter((l) => l.on && !l.removed)
+  if (live.some((l) => l.body.trim().length < 3)) return { ok: false, why: 'Write each criterion in a few words, or remove it.' }
+  if (live.length > 12) return { ok: false, why: 'Keep it to 12 criteria or fewer.' }
+  return { ok: true, answer: { items: lines.map((l) => ({ key: l.key, body: l.body.trim(), level: l.level, on: l.on, removed: l.removed })) }, count: live.length }
+}
+
+/** The button: "Use these 3", "Search without criteria" when none is left. */
+export function criteriaButton(count: number): string {
+  return count ? `Use ${count === 1 ? 'this 1' : `these ${count}`}` : 'Search without criteria'
+}
+
+/** Where a line comes from, under it. */
+export function criteriaSource(l: CriteriaLine): string {
+  if (l.scope === 'playbook') return l.on ? 'Virgilio\u2019s standing criterion' : 'Set aside for this search'
+  if (l.scope === 'job') return 'This job\u2019s own'
+  if (l.scope === 'new') return 'Gio\u2019s suggestion'
+  return 'Yours'
 }

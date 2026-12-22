@@ -145,6 +145,7 @@ const browserDeps: BrowserDeps = {
   },
   broadcast,
   api: (action, body) => callApi(action, body),
+  agent: (action, body) => callApi(action, body, AGENT_URL),
   async rememberNoteLimit(limit) {
     await chrome.storage.local.set({ [NOTE_LIMIT_KEY]: limit })
   },

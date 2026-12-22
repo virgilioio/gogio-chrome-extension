@@ -137,7 +137,7 @@ interface ChatProps {
 function Chat({ me, onSignOut, tabId, url, title }: ChatProps) {
   const onProfile = pageKind(url) === 'linkedin_profile'
   const { key, entry, reread, setCandidate, refreshCandidate } = useProfile(tabId, onProfile ? url : null)
-  const { state, send, queue, unqueue, takeBack, sendQueued, answer, answerSend, answerReject, undo, stop, retry, note, fresh, open, loadRecent, remove } = useThread()
+  const { state, send, queue, unqueue, takeBack, sendQueued, answer, answerSend, answerReject, answerCriteria, undo, stop, retry, note, fresh, open, loadRecent, remove } = useThread()
   const [stripOpen, setStripOpen] = useState(false)
 
   const read = entry?.read ?? null
@@ -207,6 +207,7 @@ function Chat({ me, onSignOut, tabId, url, title }: ChatProps) {
           onAnswer={(yes, text, choice) => void answer(yes, text, choice)}
           onSend={(send, text) => void answerSend(send, text)}
           onReject={(yes, a) => void answerReject(yes, a)}
+          onCriteria={(a) => void answerCriteria(a)}
           onUndo={(stepId) => void undo(stepId).then((r) => { if (!r.ok && r.error) showToast({ text: r.error }) })}
           onRetry={() => void retry()}
           onListSaved={onListSaved}
