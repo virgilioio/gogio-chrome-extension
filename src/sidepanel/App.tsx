@@ -9,7 +9,7 @@ import { pageKind, useActivePage } from './useActivePage'
 import { AccountMenu } from './AccountMenu'
 import { NOTE_LIMIT_KEY, type SignedIn } from '@/lib/messages'
 import type { CandidateView, LinkedinPerson } from '@/lib/api'
-import { pageContext, pendingNeedsYou, suggestions, type TurnJob } from '@/lib/thread'
+import { COMPOSE_EVENT, composerPlaceholder, pageContext, pendingNeedsYou, suggestions, type TurnJob } from '@/lib/thread'
 import { useProfile } from './profile/useProfile'
 import { useThread } from './thread/useThread'
 import { ContextStrip } from './thread/ContextStrip'
@@ -137,7 +137,7 @@ interface ChatProps {
 function Chat({ me, onSignOut, tabId, url, title }: ChatProps) {
   const onProfile = pageKind(url) === 'linkedin_profile'
   const { key, entry, reread, setCandidate, refreshCandidate } = useProfile(tabId, onProfile ? url : null)
-  const { state, send, answer, answerSend, answerReject, undo, stop, retry, note, fresh, open, loadRecent, remove } = useThread()
+  const { state, send, queue, unqueue, takeBack, sendQueued, answer, answerSend, answerReject, undo, stop, retry, note, fresh, open, loadRecent, remove } = useThread()
   const [stripOpen, setStripOpen] = useState(false)
 
   const read = entry?.read ?? null
@@ -166,7 +166,9 @@ function Chat({ me, onSignOut, tabId, url, title }: ChatProps) {
   const name = person?.name ?? candidate?.name ?? null
   const first = name?.trim().split(/\s+/)[0] ?? null
 
-  const onSend = (text: string, jobs: TurnJob[]) => void send(text, context(), jobs)
+  // While Gio works, a message waits for its next step (1.4.1).
+  const onSend = (text: string, jobs: TurnJob[]) => (working ? queue(text, context(), jobs) : void send(text, context(), jobs))
+  const waitingOnYou = pendingNeedsYou(thread?.pending) && thread?.status === 'waiting'
   const onListSaved = (text: string) => void note(text)
 
   return (
@@ -209,6 +211,14 @@ function Chat({ me, onSignOut, tabId, url, title }: ChatProps) {
           onRetry={() => void retry()}
           onListSaved={onListSaved}
           progress={state.progress}
+          queue={state.queue}
+          waitingOnYou={!!waitingOnYou}
+          onEditQueued={(id) => {
+            const item = takeBack(id)
+            if (item) window.dispatchEvent(new CustomEvent(COMPOSE_EVENT, { detail: { text: item.text, jobs: item.jobs, replace: true } }))
+          }}
+          onUnqueue={unqueue}
+          onSendQueued={() => void sendQueued()}
         />
       </div>
       <Toaster />
@@ -216,7 +226,7 @@ function Chat({ me, onSignOut, tabId, url, title }: ChatProps) {
       <WorkTabLine activeTabId={tabId} working={working} />
       <Composer
         working={working}
-        placeholder={pendingNeedsYou(thread?.pending) && thread?.status === 'waiting' ? 'Answer, or say something else…' : onProfile && first ? `Ask Gio about ${first}, or @ a job…` : 'Ask Gio, or @ a job…'}
+        placeholder={composerPlaceholder(working, !!waitingOnYou, first, onProfile)}
         suggestions={thread || state.starting ? [] : chips}
         onSend={onSend}
         onStop={() => void stop()}

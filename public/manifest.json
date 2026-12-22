@@ -4,7 +4,7 @@
   "name": "Gio Helper",
   "short_name": "Gio Helper",
   "description": "Gio ATS beside LinkedIn: chat with Gio, see who is already in Gio, add people to a job, build lists, and let Gio browse and reach out with your word.",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "minimum_chrome_version": "114",
   "action": {
     "default_title": "Open Gio Helper",

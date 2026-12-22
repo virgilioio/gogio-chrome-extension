@@ -103,7 +103,8 @@ export function Composer({ working, disabled, placeholder, suggestions, onSend, 
 
   const send = () => {
     const body = sendText(text)
-    if (!body || working || disabled) return
+    // While Gio works the message is queued for its next step (1.4.1).
+    if (!body || disabled) return
     onSend(body, tagsInText(body, tags))
     setText('')
     setTags([])
@@ -142,9 +143,12 @@ export function Composer({ working, disabled, placeholder, suggestions, onSend, 
   // The choice card's "Another job...": start writing with "@" and the job picker open.
   useEffect(() => {
     const onCompose = (e: Event) => {
-      const start = (e as CustomEvent<{ text?: string }>).detail?.text ?? ''
+      const detail = (e as CustomEvent<{ text?: string; jobs?: TurnJob[]; replace?: boolean }>).detail
+      const start = detail?.text ?? ''
       const el = areaRef.current
-      const value = text && !text.endsWith(' ') ? `${text} ${start}` : `${text}${start}`
+      // Edit on a queued message puts it back in the box with its tags (replace); "@" adds to what's there.
+      const value = detail?.replace ? start : text && !text.endsWith(' ') ? `${text} ${start}` : `${text}${start}`
+      if (detail?.replace) setTags(detail.jobs ?? [])
       onChange(value, value.length)
       requestAnimationFrame(() => {
         el?.focus()
@@ -377,6 +381,11 @@ export function Composer({ working, disabled, placeholder, suggestions, onSend, 
             />
           </div>
 
+          {working && !empty && (
+            <Button variant="secondary" className="h-8 w-8 shrink-0 px-0" aria-label="Queue for Gio's next step" onClick={send} data-queue>
+              <ArrowUp className="h-4 w-4" />
+            </Button>
+          )}
           {working ? (
             <Button className="h-8 w-8 shrink-0 px-0" aria-label="Stop" onClick={onStop} data-stop>
               <Square className="h-3.5 w-3.5 fill-current" />

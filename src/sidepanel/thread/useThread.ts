@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { askWorker, BROWSER_PROGRESS, BROWSER_USER_STOP, type BrowserRunResponse } from '@/lib/messages'
 import { showToast } from '@/ui/Toast'
-import { answerWord, isEnded, resumeOnOpen, type AgentResponse, type RejectAnswer, type RunView, type ThreadListResponse, type ThreadSummary, type TurnJob, tagIds } from '@/lib/thread'
+import { QUEUE_FULL_TEXT, QUEUE_MAX, QUEUE_STORE, queueAdd, queueAfterTaken, queueMove, queuePayload, queuedTurns, type QueuedItem, answerWord, isEnded, resumeOnOpen, type AgentResponse, type RejectAnswer, type RunView, type ThreadListResponse, type ThreadSummary, type TurnJob, tagIds } from '@/lib/thread'
 
 export interface ThreadState {
   /** The conversation on screen, or none yet. */
@@ -16,11 +16,15 @@ export interface ThreadState {
   recentError: string | null
   /** What the extension is doing in Gio's working tab right now, under the running step. */
   progress: { callId: string | null; text: string } | null
+  /** Messages written while Gio works, oldest first (1.4.1). */
+  queue: QueuedItem[]
 }
 
 // One conversation per panel, whatever page it sits beside. It stays on
 // screen across tabs until you start a new one or open another.
-let state: ThreadState = { thread: null, busy: false, starting: null, error: null, recent: null, recentError: null, progress: null }
+let state: ThreadState = { thread: null, busy: false, starting: null, error: null, recent: null, recentError: null, progress: null, queue: [] }
+/** The conversation the queue on screen belongs to: '' while a new one starts. */
+let queueRun: string | null = null
 let seq = 0
 let resumed = false
 let listening = false
@@ -29,6 +33,98 @@ const listeners = new Set<() => void>()
 function set(patch: Partial<ThreadState>) {
   state = { ...state, ...patch }
   listeners.forEach((l) => l())
+}
+
+// ---------- the queue (1.4.1, 2026-12-22) ----------
+
+function sessionStore(): chrome.storage.StorageArea | null {
+  return typeof chrome !== 'undefined' && chrome.storage?.session ? chrome.storage.session : null
+}
+
+async function storedQueues(): Promise<Record<string, QueuedItem[]>> {
+  const store = sessionStore()
+  if (!store) return {}
+  try {
+    const got = await store.get(QUEUE_STORE)
+    return (got[QUEUE_STORE] as Record<string, QueuedItem[]> | undefined) ?? {}
+  } catch {
+    return {}
+  }
+}
+
+// Writes go one after another, so a quick Remove after Enter never loses to an older write.
+let storing: Promise<void> = Promise.resolve()
+
+function storeQueue(runId: string, items: QueuedItem[]): Promise<void> {
+  const store = sessionStore()
+  if (!store || !runId) return storing
+  storing = storing.then(async () => {
+    const all = await storedQueues()
+    if (items.length) all[runId] = items
+    else delete all[runId]
+    try {
+      await store.set({ [QUEUE_STORE]: all })
+    } catch {
+      // The queue still works for as long as the panel is open.
+    }
+  })
+  return storing
+}
+
+function setQueue(items: QueuedItem[]) {
+  set({ queue: items })
+  if (queueRun) void storeQueue(queueRun, items)
+}
+
+/** The queue follows the conversation on screen: one that just started keeps what was written meanwhile. */
+async function adoptQueue(runId: string) {
+  if (queueRun === runId) return
+  if (queueRun === '') {
+    queueRun = runId
+    if (state.queue.length) void storeQueue(runId, state.queue)
+    return
+  }
+  queueRun = runId
+  const stored = (await storedQueues())[runId] ?? []
+  // Anything queued while this loaded is newer: it stays, after what was kept.
+  if (queueRun === runId) setQueue([...stored.filter((q) => !state.queue.some((f) => f.id === q.id)), ...state.queue])
+}
+
+function takeFromQueue(sentIds: string[], taken: number) {
+  if (taken > 0) setQueue(queueAfterTaken(state.queue, sentIds, taken))
+}
+
+/** Enter while Gio works: the message waits for Gio's next step. */
+export function queueMessage(text: string, context: Record<string, unknown>, jobs: TurnJob[]) {
+  const id = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `q_${Date.now()}_${Math.random().toString(36).slice(2)}`
+  const next = queueAdd(state.queue, { id, text, jobs, at: new Date().toISOString(), context })
+  if (!next) {
+    showToast({ text: QUEUE_FULL_TEXT })
+    return
+  }
+  if (queueRun === null) queueRun = state.thread?.id || ''
+  setQueue(next)
+  // Gio stopped or finished while you wrote: it goes now.
+  if (queueMove(state.thread, state.busy) === 'message') void sendQueued()
+}
+
+export function unqueue(id: string) {
+  setQueue(state.queue.filter((q) => q.id !== id))
+}
+
+/** Edit: the message goes back into the box, out of the queue. */
+export function takeBackQueued(id: string): QueuedItem | null {
+  const item = state.queue.find((q) => q.id === id) ?? null
+  if (item) unqueue(id)
+  return item
+}
+
+/** Sends what's queued as your next message: once Gio stopped or finished, or Send now while a card waits. */
+export async function sendQueued() {
+  const items = state.queue.slice(0, QUEUE_MAX)
+  if (!items.length || !state.thread?.id) return
+  const [first, ...rest] = items
+  await sendMessage(first.text, items[items.length - 1].context, first.jobs, rest, items.map((q) => q.id))
 }
 
 /** The worker's live line while it works in the tab. */
@@ -64,16 +160,25 @@ async function drive(first: AgentResponse, my: number) {
     const browser = res.run.pending?.kind === 'browser' && res.run.status === 'running' ? res.run.pending : null
     if (!res.continue && !browser) break
     set({ thread: res.run, busy: true, starting: null, error: null })
+    await adoptQueue(res.run.id)
+    // Messages written meanwhile go in at this break (the server takes them only between steps),
+    // read just before the call goes, so one written during a page step makes that step.
+    let sending: QueuedItem[] = []
+    const queuedNow = () => {
+      sending = queueMove(res.run, true) === 'step' ? state.queue.slice(0, QUEUE_MAX) : []
+      return sending.length ? { queued: queuePayload(sending) } : {}
+    }
     let next
     if (browser) {
       const ran = await askWorker<BrowserRunResponse>({ type: 'browser.run', runId: res.run.id, calls: browser.calls })
       if (my !== seq) return
       set({ progress: null })
       const results = ran.ok ? ran.data.results : browser.calls.map((c) => ({ id: c.id, ok: false, page: null, error: ran.ok ? '' : ran.error, code: 'EXTENSION', note: null }))
-      next = await askWorker<AgentResponse>({ type: 'agent', action: 'step', body: { run_id: res.run.id, browser_results: results } })
+      next = await askWorker<AgentResponse>({ type: 'agent', action: 'step', body: { run_id: res.run.id, browser_results: results, ...queuedNow() } })
     } else {
-      next = await askWorker<AgentResponse>({ type: 'agent', action: 'step', body: { run_id: res.run.id } })
+      next = await askWorker<AgentResponse>({ type: 'agent', action: 'step', body: { run_id: res.run.id, ...queuedNow() } })
     }
+    if (next.ok && sending.length) takeFromQueue(sending.map((q) => q.id), next.data.queued_taken ?? 0)
     if (my !== seq) return
     if (!next.ok) {
       if (next.code === 'BUSY') {
@@ -103,11 +208,14 @@ async function drive(first: AgentResponse, my: number) {
   if (my === seq) {
     set({ thread: res.run, busy: false, starting: null, error: null, progress: null })
     settle(res.run)
+    await adoptQueue(res.run.id)
+    // Gio finished or stopped with messages still queued: they go now, as your next message.
+    if (state.queue.length && queueMove(res.run, false) === 'message') void sendQueued()
   }
 }
 
 /** A message: starts a conversation or continues the one on screen. */
-export async function sendMessage(text: string, context: Record<string, unknown>, jobs: TurnJob[]) {
+export async function sendMessage(text: string, context: Record<string, unknown>, jobs: TurnJob[], extra: QueuedItem[] = [], queuedIds: string[] = []) {
   const my = ++seq
   const current = state.thread
   // A conversation goes on after Gio replied, stopped or failed; only one that never started is replaced.
@@ -115,16 +223,32 @@ export async function sendMessage(text: string, context: Record<string, unknown>
   const { jobIds, searchIds } = tagIds(jobs)
   if (continuing && current) {
     if (current.pending?.kind === 'browser') void askWorker({ type: 'browser.stop' })
+    // Sent from the queue: those messages leave it now and come back if this fails.
+    const fromQueue = state.queue.filter((q) => queuedIds.includes(q.id))
+    if (fromQueue.length) setQueue(state.queue.filter((q) => !fromQueue.some((f) => f.id === q.id)))
     // The message shows at once; the server's turn replaces it.
     const n = current.turns.length + 1
     set({
-      thread: { ...current, status: 'running', pending: null, turns: [...current.turns, { n, text, jobs, at: new Date().toISOString(), reply: null }] },
+      thread: { ...current, status: 'running', pending: null, turns: queuedTurns([...current.turns, { n, text, jobs, at: new Date().toISOString(), reply: null }], extra) },
       busy: true,
       error: null,
       progress: null,
     })
-    const res = await askWorker<AgentResponse>({ type: 'agent', action: 'message', body: { run_id: current.id, text, context, jobs: jobIds, searches: searchIds } })
+    const body = { run_id: current.id, text, context, jobs: jobIds, searches: searchIds, ...(extra.length ? { queued: queuePayload(extra) } : {}) }
+    let res = await askWorker<AgentResponse>({ type: 'agent', action: 'message', body })
+    // Right after Stop, Gio may still be finishing its last step: wait for it (up to two minutes).
+    for (let tries = 0; !res.ok && res.code === 'BUSY' && tries < 48; tries++) {
+      await new Promise((r) => setTimeout(r, 2500))
+      if (my !== seq) return
+      res = await askWorker<AgentResponse>({ type: 'agent', action: 'message', body })
+    }
     if (my !== seq) return
+    if (res.ok && extra.length) {
+      // Anything the server couldn't take (a full conversation) stays queued.
+      const left = extra.slice(res.data.queued_taken ?? 0)
+      if (left.length) setQueue([...left, ...state.queue])
+    }
+    if (!res.ok && fromQueue.length) setQueue([...(res.code === 'THREAD_FULL' || res.code === 'NOT_FOUND' ? fromQueue.slice(1) : fromQueue), ...state.queue])
     if (!res.ok) {
       if (res.code === 'THREAD_FULL' || res.code === 'NOT_FOUND') {
         // The conversation can't go on: start a new one with the same message.
@@ -276,6 +400,8 @@ export async function stopThread() {
   if (my !== seq) return
   set({ thread: res.ok ? res.data.run : { ...run, status: 'stopped', pending: null }, busy: false })
   void askWorker({ type: 'browser.idle' })
+  // Stopped with messages queued: they go now, so you don't write them again.
+  if (state.queue.length) void sendQueued()
 }
 
 /** Carries on after a lost call (Retry). */
@@ -309,12 +435,17 @@ export function newThread() {
   seq++
   if (state.thread && !isEnded(state.thread.status)) void askWorker({ type: 'browser.stop' })
   void askWorker({ type: 'browser.idle' })
-  set({ thread: null, busy: false, starting: null, error: null, progress: null })
+  queueRun = null
+  set({ thread: null, busy: false, starting: null, error: null, progress: null, queue: [] })
 }
 
 /** Opens a conversation from the recent list. */
 export async function openThread(id: string) {
   const my = ++seq
+  if (queueRun !== id) {
+    queueRun = null
+    set({ queue: [] })
+  }
   set({ busy: true, error: null, starting: null, progress: null })
   const res = await askWorker<AgentResponse>({ type: 'agent', action: 'get', body: { run_id: id } })
   if (my !== seq) return
@@ -323,6 +454,7 @@ export async function openThread(id: string) {
     return
   }
   const run = res.data.run
+  await adoptQueue(run.id)
   if (run.status === 'running') await drive({ run, continue: !run.pending }, my)
   else set({ thread: run, busy: false })
 }
@@ -389,5 +521,5 @@ export function useThread() {
     }
   }, [])
   const send = useCallback(sendMessage, [])
-  return { state, send, answer: answerQuestion, answerSend, answerReject, undo: undoStep, stop: stopThread, retry: retryThread, note: noteToThread, patch: patchThread, fresh: newThread, open: openThread, loadRecent, remove: removeThread }
+  return { state, send, queue: queueMessage, unqueue, takeBack: takeBackQueued, sendQueued, answer: answerQuestion, answerSend, answerReject, undo: undoStep, stop: stopThread, retry: retryThread, note: noteToThread, patch: patchThread, fresh: newThread, open: openThread, loadRecent, remove: removeThread }
 }

@@ -3,7 +3,7 @@ import { Button } from '@/ui/Button'
 import { GioMark } from '@/ui/GioMark'
 import { Markdown } from '@/ui/Markdown'
 import { Check, ChevronDown, MousePointer, Send } from '@/ui/icons'
-import { COMPOSE_EVENT, actionSteps, interviewWarning, rejectAnswer, rejectButton, rejectEmailHint, rejectEmailOptions, rejectTitle, undoHint, type PendingReject, type RejectAnswer, type RejectEmail, addedToastText, foldedSteps, newAddedSteps, isEnded, planOf, sendCardWords, sendCounter, stepsOfTurn, tagSegments, workingLine, yesLabel, type AgentQuestion, type PendingSend, type RunView, type Step, type Turn } from '@/lib/thread'
+import { COMPOSE_EVENT, actionSteps, interviewWarning, rejectAnswer, rejectButton, rejectEmailHint, rejectEmailOptions, rejectTitle, undoHint, type PendingReject, type RejectAnswer, type RejectEmail, addedToastText, foldedSteps, newAddedSteps, isEnded, planOf, sendCardWords, sendCounter, stepsOfTurn, tagSegments, workingLine, yesLabel, type AgentQuestion, type PendingSend, type QueuedItem, type RunView, type Step, type Turn } from '@/lib/thread'
 import { ListCard } from './ListCard'
 import { showToast } from '@/ui/Toast'
 import { askWorker } from '@/lib/messages'
@@ -343,6 +343,47 @@ function UserBubble({ text, jobs }: { text: string; jobs: Turn['jobs'] }) {
   )
 }
 
+/**
+ * A message written while Gio works (1.4.1): greyed until Gio reads it at its next step.
+ * Edit puts it back in the box; Remove drops it; Send now (only while a card waits for you)
+ * sends it as your answer. The box's placeholder says when Gio reads it.
+ */
+function QueuedBubble({ item, waitingOnYou, onEdit, onRemove, onSendNow }: { item: QueuedItem; waitingOnYou: boolean; onEdit: () => void; onRemove: () => void; onSendNow: () => void }) {
+  const segments = tagSegments(item.text, item.jobs)
+  return (
+    <div className="flex flex-col items-end gap-1" data-queued>
+      <div className="max-w-[88%] rounded-2xl rounded-br-md border border-dashed border-virgilio-border bg-white px-3.5 py-2 text-[15px] leading-[22px] text-virgilio-muted">
+        <span className="whitespace-pre-wrap break-words">
+          {segments.map((seg, i) => (
+            <span key={i} className={seg.tag ? 'font-medium' : undefined}>
+              {seg.text}
+            </span>
+          ))}
+        </span>
+      </div>
+      <div className="flex items-center gap-1.5 whitespace-nowrap text-[12px] text-virgilio-muted">
+        <span>Queued</span>
+        {waitingOnYou && (
+          <>
+            <span aria-hidden="true">{'\u00b7'}</span>
+            <button type="button" className="font-medium text-virgilio-text underline-offset-2 hover:underline" onClick={onSendNow} data-queued-send>
+              Send now
+            </button>
+          </>
+        )}
+        <span aria-hidden="true">{'\u00b7'}</span>
+        <button type="button" className="font-medium text-virgilio-text underline-offset-2 hover:underline" onClick={onEdit} data-queued-edit>
+          Edit
+        </button>
+        <span aria-hidden="true">{'\u00b7'}</span>
+        <button type="button" className="font-medium text-virgilio-text underline-offset-2 hover:underline" onClick={onRemove} data-queued-remove>
+          Remove
+        </button>
+      </div>
+    </div>
+  )
+}
+
 interface TurnProps {
   run: RunView
   turn: Turn
@@ -414,12 +455,17 @@ interface Props {
   onRetry: () => void
   onListSaved: (note: string) => void
   progress: { callId: string | null; text: string } | null
+  queue: QueuedItem[]
+  waitingOnYou: boolean
+  onEditQueued: (id: string) => void
+  onUnqueue: (id: string) => void
+  onSendQueued: () => void
 }
 
 /** The thread: your messages on the right, Gio's work and replies on the left, scrolled to the latest. */
-export function Conversation({ run, starting, busy, error, empty, onAnswer, onSend, onReject, onUndo, onRetry, onListSaved, progress }: Props) {
+export function Conversation({ run, starting, busy, error, empty, onAnswer, onSend, onReject, onUndo, onRetry, onListSaved, progress, queue, waitingOnYou, onEditQueued, onUnqueue, onSendQueued }: Props) {
   const endRef = useRef<HTMLDivElement>(null)
-  const count = (run?.turns.length ?? 0) + (run?.steps.length ?? 0) + (run?.pending ? 1 : 0) + (starting ? 1 : 0)
+  const count = (run?.turns.length ?? 0) + (run?.steps.length ?? 0) + (run?.pending ? 1 : 0) + (starting ? 1 : 0) + queue.length
   const lastReply = run?.turns[run.turns.length - 1]?.reply ?? null
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' })
@@ -475,6 +521,9 @@ export function Conversation({ run, starting, busy, error, empty, onAnswer, onSe
         </div>
       )}
       {run && isEnded(run.status) && run.status === 'done' && !run.turns.length && run.report && <Markdown source={run.report} />}
+      {queue.map((q) => (
+        <QueuedBubble key={q.id} item={q} waitingOnYou={waitingOnYou} onEdit={() => onEditQueued(q.id)} onRemove={() => onUnqueue(q.id)} onSendNow={onSendQueued} />
+      ))}
       <div ref={endRef} />
     </div>
   )

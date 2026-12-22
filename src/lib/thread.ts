@@ -217,6 +217,8 @@ export interface ThreadSummary {
 export interface AgentResponse {
   run: RunView
   continue: boolean
+  /** How many queued messages the server took with this call (2026-12-22). */
+  queued_taken?: number
 }
 
 export interface ThreadListResponse {
@@ -779,4 +781,65 @@ export function suggestions(input: SuggestionInput): string[] {
   }
   // A mix: advice, a look at a job, a search (Gio asks which job it is for).
   return ['What should I focus on today?', 'Who in @ is waiting on me?', 'Find senior Android engineers in Mexico']
+}
+
+// ---------- messages written while Gio works (1.4.1, 2026-12-22) ----------
+
+/** A message written while Gio worked: it waits in the panel and goes at Gio's next step. */
+export interface QueuedItem {
+  id: string
+  text: string
+  jobs: TurnJob[]
+  at: string
+  /** The page beside the panel when it was written, for a message that starts Gio again. */
+  context: Record<string, unknown>
+}
+
+/** As many as the server takes in one go. */
+export const QUEUE_MAX = 5
+export const QUEUE_FULL_TEXT = 'Gio can hold 5 messages while it works. It reads them at its next step.'
+/** chrome.storage.session: the queues by conversation, so closing the panel loses nothing. */
+export const QUEUE_STORE = 'gio:queues'
+
+export function queueAdd(queue: QueuedItem[], item: QueuedItem): QueuedItem[] | null {
+  if (queue.length >= QUEUE_MAX) return null
+  return [...queue, item]
+}
+
+export function queuePayload(queue: QueuedItem[]): Array<{ text: string; jobs: string[]; searches: string[] }> {
+  return queue.slice(0, QUEUE_MAX).map((q) => {
+    const { jobIds, searchIds } = tagIds(q.jobs)
+    return { text: q.text, jobs: jobIds, searches: searchIds }
+  })
+}
+
+/** What stays queued once the server took `taken` of the ones sent (sent in order; newer ones always stay). */
+export function queueAfterTaken(queue: QueuedItem[], sentIds: string[], taken: number): QueuedItem[] {
+  if (taken <= 0) return queue
+  const gone = new Set(sentIds.slice(0, taken))
+  return queue.filter((q) => !gone.has(q.id))
+}
+
+/**
+ * When the queue goes: at Gio's next step while it works ("step"), as a message once it has
+ * stopped, finished or failed ("message"), and not while a card waits for you ("hold": answer
+ * it, or Send now).
+ */
+export function queueMove(run: RunView | null, busy: boolean): 'step' | 'message' | 'hold' {
+  if (!run || !run.id) return 'hold'
+  if (run.status === 'running') return 'step'
+  if (run.status === 'waiting') return pendingNeedsYou(run.pending) ? 'hold' : 'step'
+  return busy ? 'hold' : 'message'
+}
+
+/** The turns a sent queue shows at once, before the server answers. */
+export function queuedTurns(turns: Turn[], items: QueuedItem[]): Turn[] {
+  let n = turns.length
+  return [...turns, ...items.map((q) => ({ n: ++n, text: q.text, jobs: q.jobs, at: q.at, reply: null }))]
+}
+
+export function composerPlaceholder(working: boolean, waitingOnYou: boolean, firstName: string | null, onProfile: boolean): string {
+  if (working) return 'Write to Gio \u00b7 it reads this at its next step'
+  if (waitingOnYou) return 'Answer, or say something else\u2026'
+  return onProfile && firstName ? `Ask Gio about ${firstName}, or @ a job\u2026` : 'Ask Gio, or @ a job\u2026'
 }
