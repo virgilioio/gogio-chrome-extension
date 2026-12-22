@@ -1,11 +1,21 @@
 import { forwardRef, type ButtonHTMLAttributes } from 'react'
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger'
+type Size = 'md' | 'icon'
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: Variant
   /** Keeps the width and swaps the label for a spinner. Never swap the label text. */
   loading?: boolean
+  /** icon: a 32px square with its icon centred and no padding (Send, Stop, queue). */
+  size?: Size
+}
+
+// The size lives here, not in a caller's className: the base padding and height
+// would otherwise win in the stylesheet's order (no class merging in the panel).
+const SIZE: Record<Size, string> = {
+  md: 'h-9 px-3.5',
+  icon: 'h-8 w-8 px-0',
 }
 
 const VARIANT: Record<Variant, string> = {
@@ -16,7 +26,7 @@ const VARIANT: Record<Variant, string> = {
 }
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { variant = 'primary', loading = false, className = '', children, disabled, ...rest },
+  { variant = 'primary', size = 'md', loading = false, className = '', children, disabled, ...rest },
   ref,
 ) {
   return (
@@ -25,7 +35,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       type="button"
       disabled={disabled || loading}
       aria-busy={loading || undefined}
-      className={`gio-pressable relative inline-flex h-9 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3.5 font-poppins text-[13px] font-semibold disabled:cursor-not-allowed ${VARIANT[variant]} ${className}`}
+      className={`gio-pressable relative inline-flex ${SIZE[size]} items-center justify-center gap-2 whitespace-nowrap rounded-lg font-poppins text-[13px] font-semibold disabled:cursor-not-allowed ${VARIANT[variant]} ${className}`}
       {...rest}
     >
       <span className={loading ? 'invisible' : 'contents'}>{children}</span>

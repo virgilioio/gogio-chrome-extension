@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Button } from '@/ui/Button'
-import { ArrowUp, Briefcase, FileText, MessageSquarePlus, Plus, Search, Square } from '@/ui/icons'
+import { ArrowUp, Briefcase, FileText, ListPlus, MessageSquarePlus, Plus, Search, Square } from '@/ui/icons'
+import { IconTip } from '@/ui/IconTip'
 import type { JobOption } from '@/lib/api'
 import { COMPOSE_EVENT, filterJobs, filterSearches, insertTag, searchLine, searchTag, sendText, tagQuery, tagSegments, tagsInText, type SearchOption, type TurnJob } from '@/lib/thread'
 import { useJobs } from '../profile/AddToJob'
@@ -382,18 +383,24 @@ export function Composer({ working, disabled, placeholder, suggestions, onSend, 
           </div>
 
           {working && !empty && (
-            <Button variant="secondary" className="h-8 w-8 shrink-0 px-0" aria-label="Queue for Gio's next step" onClick={send} data-queue>
-              <ArrowUp className="h-4 w-4" />
-            </Button>
+            <IconTip label="Queue for Gio's next step">
+              <Button variant="secondary" size="icon" aria-label="Queue for Gio's next step" onClick={send} data-queue>
+                <ListPlus className="h-4 w-4 shrink-0" />
+              </Button>
+            </IconTip>
           )}
           {working ? (
-            <Button className="h-8 w-8 shrink-0 px-0" aria-label="Stop" onClick={onStop} data-stop>
-              <Square className="h-3.5 w-3.5 fill-current" />
-            </Button>
+            <IconTip label="Stop">
+              <Button size="icon" aria-label="Stop" onClick={onStop} data-stop>
+                <Square className="h-3 w-3 shrink-0 fill-current" />
+              </Button>
+            </IconTip>
           ) : (
-            <Button className="h-8 w-8 shrink-0 px-0" aria-label="Send" disabled={disabled || empty} onClick={send} data-send>
-              <ArrowUp className="h-4 w-4" />
-            </Button>
+            <IconTip label="Send">
+              <Button size="icon" aria-label="Send" disabled={disabled || empty} onClick={send} data-send>
+                <ArrowUp className="h-4 w-4 shrink-0" />
+              </Button>
+            </IconTip>
           )}
         </div>
       </div>

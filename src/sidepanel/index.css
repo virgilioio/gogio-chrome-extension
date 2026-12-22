@@ -18,6 +18,7 @@
   --input-border-focus: #3a3d48;
   --color-danger: #c2372b;
   --dur-toast: 400ms;
+  --dur-tooltip: 125ms;
 }
 
 html, body, #root { height: 100%; }
@@ -280,3 +281,15 @@ body {
 /* The mark beside Gio's turn: the working Gio fades back into the still glyph (1.3.6). */
 .gio-mark-layer{transition:opacity 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1))}
 @media (prefers-reduced-motion:reduce){.gio-mark-layer{transition:none}}
+
+/* §2 Tooltip (IconTip): after the delay it grows from the control (scale .97 + fade,
+ * 125ms); a neighbour opened within the skip window appears at once; exit fades. */
+.gio-tip { transform-origin: bottom center; box-shadow: 0 4px 12px -4px rgba(13, 13, 9, 0.16); }
+.gio-tip[data-state='delayed-open'] { animation: gio-tip-in var(--dur-tooltip) var(--ease-out) both; }
+.gio-tip[data-state='instant-open'] { animation: none; }
+.gio-tip[data-state='closed'] { animation: gio-tip-out var(--dur-tooltip) var(--ease-out) both; }
+@keyframes gio-tip-in { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: none; } }
+@keyframes gio-tip-out { from { opacity: 1; } to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  @keyframes gio-tip-in { from { opacity: 0; } to { opacity: 1; } }
+}
